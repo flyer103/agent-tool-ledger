@@ -155,13 +155,23 @@ args = ["-y", "agent-tool-ledger", "wrap", "--name", "filesystem", "--policy", "
 
 `agent-tool-ledger hook` reads one hook event JSON object on stdin. It handles `PreToolUse` and `PostToolUse`. Other events exit 0; `SessionStart` and `Stop`/`SessionEnd` also write a session record.
 
+`agent-tool-ledger init` writes `./agent-tool-ledger.policy.json`. That project-relative path is only for project-level configs. User-level configs run in whatever project is open, so point them at a home policy instead:
+
 ```bash
-agent-tool-ledger hook --policy ./agent-tool-ledger.policy.json --ledger ~/.agent-tool-ledger/ledger.jsonl
+agent-tool-ledger init --out "$HOME/.agent-tool-ledger/policy.json"
+```
+
+`--policy` is resolved by the CLI and does not expand `~`. Use `$HOME` or an absolute path. A missing policy file is logged as unreadable and, by default, the hook exits 0 and allows the call.
+
+```bash
+agent-tool-ledger hook --policy "$HOME/.agent-tool-ledger/policy.json" --ledger "$HOME/.agent-tool-ledger/ledger.jsonl"
 ```
 
 Omit `--dialect` to detect Codex from `turn_id` or `"transcript_path": null`. Otherwise the payload is treated as Claude Code. Pass `--dialect claude-code` or `--dialect codex` to force a host.
 
 On `PreToolUse`, a matching `deny` rule, or a secret in the tool input when `secretAction` is `deny` or `ask`, blocks the call. Claude Code `ask` returns `permissionDecision: "ask"`. Codex has no ask path, so ask becomes deny and the reason says so. On `PostToolUse`, the hook records duration and secret findings. `--redact-secrets` asks the host to replace secrets in the tool result.
+
+Hook-mode `durationMs` is `0` when the host does not send a duration. Claude Code documents `duration_ms` as optional on `PostToolUse`, and the dsh Claude Code and Codex bridges build `PostToolUse` payloads without that field. Latency in `report` is therefore only meaningful for `wrap`.
 
 Malformed stdin, an unreadable policy, or a ledger write failure is logged to stderr and exits 0, so the host agent keeps running. Set `"failClosed": true` in the policy to deny instead.
 
@@ -169,7 +179,7 @@ Hook ledger lines carry `"source": "hook:claude-code"` or `"source": "hook:codex
 
 ### Claude Code
 
-`~/.claude/settings.json` or `.claude/settings.json`:
+User-level `~/.claude/settings.json`:
 
 ```json
 {
@@ -179,7 +189,7 @@ Hook ledger lines carry `"source": "hook:claude-code"` or `"source": "hook:codex
         "hooks": [
           {
             "type": "command",
-            "command": "agent-tool-ledger hook --dialect claude-code --policy ./agent-tool-ledger.policy.json"
+            "command": "agent-tool-ledger hook --dialect claude-code --policy \"$HOME/.agent-tool-ledger/policy.json\""
           }
         ]
       }
@@ -189,7 +199,7 @@ Hook ledger lines carry `"source": "hook:claude-code"` or `"source": "hook:codex
         "hooks": [
           {
             "type": "command",
-            "command": "agent-tool-ledger hook --dialect claude-code --policy ./agent-tool-ledger.policy.json"
+            "command": "agent-tool-ledger hook --dialect claude-code --policy \"$HOME/.agent-tool-ledger/policy.json\""
           }
         ]
       }
@@ -197,10 +207,12 @@ Hook ledger lines carry `"source": "hook:claude-code"` or `"source": "hook:codex
   }
 }
 ```
+
+Project-level `.claude/settings.json` can use the `init` default instead: `--policy ./agent-tool-ledger.policy.json`.
 
 ### Codex
 
-`$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`) or a trusted project's `.codex/hooks.json`:
+User-level `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`):
 
 ```json
 {
@@ -210,7 +222,7 @@ Hook ledger lines carry `"source": "hook:claude-code"` or `"source": "hook:codex
         "hooks": [
           {
             "type": "command",
-            "command": "agent-tool-ledger hook --dialect codex --policy ./agent-tool-ledger.policy.json"
+            "command": "agent-tool-ledger hook --dialect codex --policy \"$HOME/.agent-tool-ledger/policy.json\""
           }
         ]
       }
@@ -220,7 +232,7 @@ Hook ledger lines carry `"source": "hook:claude-code"` or `"source": "hook:codex
         "hooks": [
           {
             "type": "command",
-            "command": "agent-tool-ledger hook --dialect codex --policy ./agent-tool-ledger.policy.json"
+            "command": "agent-tool-ledger hook --dialect codex --policy \"$HOME/.agent-tool-ledger/policy.json\""
           }
         ]
       }
@@ -229,19 +241,21 @@ Hook ledger lines carry `"source": "hook:claude-code"` or `"source": "hook:codex
 }
 ```
 
-Codex requires you to review and trust a new hook with `/hooks` before it runs.
+A trusted project's `.codex/hooks.json` can use `--policy ./agent-tool-ledger.policy.json`. Codex requires you to review and trust a new hook with `/hooks` before it runs.
 
 ### DeepSeek Harness (dsh)
 
-dsh can run an unmodified Claude Code `hooks.json` through `@deepseek-ai/dsh-hooks-claude-code`. Point that bridge at a hooks file whose command is `agent-tool-ledger hook`. The package README documents this mount:
+dsh can run an unmodified Claude Code `hooks.json` through `@deepseek-ai/dsh-hooks-claude-code`. The bridge reads `configPath` once at process start. A relative `configPath` resolves against the directory that launched the dsh process. The Desktop README does not document a stable launch directory for that process, so use an absolute path.
+
+The package README documents this composition row. Replace the example path with the absolute path of your hooks file:
 
 ```yaml
 - name: '@deepseek-ai/dsh-hooks-claude-code'
   config:
-    configPath: ./.claude/hooks.json
+    configPath: /Users/me/.claude/hooks.json
 ```
 
-`.claude/hooks.json`:
+`$HOME/.claude/hooks.json`:
 
 ```json
 {
@@ -251,7 +265,7 @@ dsh can run an unmodified Claude Code `hooks.json` through `@deepseek-ai/dsh-hoo
         "hooks": [
           {
             "type": "command",
-            "command": "agent-tool-ledger hook --dialect claude-code --policy ./agent-tool-ledger.policy.json"
+            "command": "agent-tool-ledger hook --dialect claude-code --policy \"$HOME/.agent-tool-ledger/policy.json\""
           }
         ]
       }
@@ -261,7 +275,7 @@ dsh can run an unmodified Claude Code `hooks.json` through `@deepseek-ai/dsh-hoo
         "hooks": [
           {
             "type": "command",
-            "command": "agent-tool-ledger hook --dialect claude-code --policy ./agent-tool-ledger.policy.json"
+            "command": "agent-tool-ledger hook --dialect claude-code --policy \"$HOME/.agent-tool-ledger/policy.json\""
           }
         ]
       }
@@ -270,7 +284,16 @@ dsh can run an unmodified Claude Code `hooks.json` through `@deepseek-ai/dsh-hoo
 }
 ```
 
-The same command works under `@deepseek-ai/dsh-hooks-codex` with a Codex `hooks.json` and `--dialect codex`. That bridge reduces every tool input to `{ "command": "..." }`, so argument regexes only see that field.
+Confirmed install commands from the deepseek-harness repo:
+
+- Web profile: `dsh plugin --profile web add @deepseek-ai/dsh-hooks-claude-code @deepseek-ai/dsh-hook-protocol`. Profiles do not install peer packages automatically. The CLI and Python runtime omit the hook bridges from their own dependencies.
+- Desktop profile: launch Desktop once to initialize `$DSH_HOME/profiles/desktop`, fully quit the app, then run the Desktop-installed `dsh plugin --profile desktop add <package>`. Reopen Desktop afterward. npm-installed `dsh` cannot change the Desktop profile. The Desktop README shows `add <package>` and does not name the hook-bridge packages.
+
+Installing a package does not mount it. The deepseek-harness docs checked for this README do not publish a complete copy-paste profile patch or Plugins-page sequence that mounts `@deepseek-ai/dsh-hooks-claude-code` after that install. The composition row above is the mount shape in the package README. The remaining profile mount steps could not be confirmed from that repo, so they are omitted here.
+
+The Claude Code bridge documents that `PostToolUse` `updatedToolOutput` is unsupported. On dsh, `--redact-secrets` therefore does not rewrite the tool result the model sees. A `decision: "block"` still reaches the model as post-tool feedback. The Codex bridge README documents post-tool blocking feedback and does not document output rewrite; treat dsh Codex redaction the same way unless that bridge later says it applies `updatedToolOutput`.
+
+The same hook command works under `@deepseek-ai/dsh-hooks-codex` with a Codex `hooks.json` and `--dialect codex`. That bridge reduces every tool input to `{ "command": "..." }`, so argument regexes only see that field. Its `configPath` is also resolved against the process launch cwd, so use an absolute path there too.
 
 ## Commands
 
@@ -285,7 +308,7 @@ agent-tool-ledger init [--out <path>] [--force]
 
 ## Policy
 
-`agent-tool-ledger init` writes `agent-tool-ledger.policy.json`. Omit `--policy` and `AGENT_TOOL_LEDGER_POLICY` to allow every call.
+`agent-tool-ledger init` writes `./agent-tool-ledger.policy.json`. Pass `--out "$HOME/.agent-tool-ledger/policy.json"` for the user-level hook configs above. Omit `--policy` and `AGENT_TOOL_LEDGER_POLICY` to allow every call.
 
 ```json
 {
