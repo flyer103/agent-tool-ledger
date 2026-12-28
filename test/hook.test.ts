@@ -1,0 +1,214 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { detectDialect, handleHookEvent } from "../src/hook.js";
+import { MemoryLedger } from "../src/ledger.js";
+import { parsePolicy } from "../src/policy.js";
+
+const cli = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
+const GITHUB = `ghp_${"a".repeat(32)}9f2a`;
+
+const CC_PRE = {
+  session_id: "cc-sess",
+  transcript_path: "/tmp/transcript.jsonl",
+  cwd: "/tmp/project",
+  hook_event_name: "PreToolUse",
+  tool_name: "Bash",
+  tool_input: { command: "npm test", description: "Run test suite" },
+  tool_use_id: "toolu_01ABC",
+};
+
+const CC_POST = {
+  ...CC_PRE,
+  hook_event_name: "PostToolUse",
+  tool_response: { stdout: "ok", stderr: "", interrupted: false, isImage: false },
+  duration_ms: 12,
+};
+
+const CODEX_PRE = {
+  session_id: "cx-sess",
+  transcript_path: null,
+  cwd: "/tmp/project",
+  hook_event_name: "PreToolUse",
+  model: "gpt-5",
+  permission_mode: "default",
+  turn_id: "turn-1",
+  tool_name: "Bash",
+  tool_input: { command: "npm test" },
+  tool_use_id: "call_1",
+};
+
+const CODEX_POST = {
+  ...CODEX_PRE,
+  hook_event_name: "PostToolUse",
+  tool_response: "ok",
+};
+
+function runHook(
+  payload: string,
+  args: string[],
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [cli, "hook", ...args], { stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+    child.on("error", reject);
+    child.on("exit", (code) => resolve({ code, stdout, stderr }));
+    child.stdin.end(payload);
+  });
+}
+
+test("detectDialect uses turn_id or a null transcript_path", () => {
+  assert.equal(detectDialect(CC_PRE), "claude-code");
+  assert.equal(detectDialect(CODEX_PRE), "codex");
+  assert.equal(detectDialect({ transcript_path: null, hook_event_name: "SessionStart" }), "codex");
+  assert.equal(detectDialect(CC_PRE, "codex"), "codex");
+});
+
+test("claude-code and codex allow a clean PreToolUse with empty stdout", async () => {
+  const ledger = new MemoryLedger();
+  const policy = parsePolicy({ defaultAction: "allow", rules: [] });
+  const cc = await handleHookEvent(`${JSON.stringify(CC_PRE)}\n`, {
+    policy,
+    ledger,
+    redactSecrets: false,
+  });
+  assert.equal(cc.exitCode, 0);
+  assert.equal(cc.stdout, "");
+  const cx = await handleHookEvent(JSON.stringify(CODEX_PRE), { policy, ledger, redactSecrets: false });
+  assert.equal(cx.exitCode, 0);
+  assert.equal(cx.stdout, "");
+  assert.equal(ledger.records.length, 0);
+});
+
+test("policy deny emits dialect-specific PreToolUse output and a ledger line", async () => {
+  const ledger = new MemoryLedger();
+  const policy = parsePolicy({
+    defaultAction: "allow",
+    rules: [{ id: "no-rm", tool: "Bash", argPatterns: ["rm -rf"], action: "deny", reason: "destructive" }],
+  });
+  const ccPayload = { ...CC_PRE, tool_input: { command: "rm -rf /tmp/x" } };
+  const cc = await handleHookEvent(JSON.stringify(ccPayload), { policy, ledger, redactSecrets: false });
+  assert.equal(cc.exitCode, 0);
+  const ccOut = JSON.parse(cc.stdout) as {
+    hookSpecificOutput: { permissionDecision: string; permissionDecisionReason: string };
+  };
+  assert.equal(ccOut.hookSpecificOutput.permissionDecision, "deny");
+  assert.match(ccOut.hookSpecificOutput.permissionDecisionReason, /no-rm/);
+
+  const cxPayload = { ...CODEX_PRE, tool_input: { command: "rm -rf /tmp/x" } };
+  const cx = await handleHookEvent(JSON.stringify(cxPayload), { policy, ledger, redactSecrets: false });
+  const cxOut = JSON.parse(cx.stdout) as { decision: string; reason: string };
+  assert.equal(cxOut.decision, "block");
+  assert.match(cxOut.reason, /destructive/);
+
+  const calls = ledger.records.filter((record) => record.type === "tool_call");
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0]?.type === "tool_call" ? calls[0].source : "", "hook:claude-code");
+  assert.equal(calls[1]?.type === "tool_call" ? calls[1].source : "", "hook:codex");
+  assert.equal(calls[0]?.type === "tool_call" ? calls[0].decision : "", "deny");
+});
+
+test("secret in tool input is redacted in the ledger and denied when configured", async () => {
+  const ledger = new MemoryLedger();
+  const policy = parsePolicy({ defaultAction: "allow", secretAction: "deny", rules: [] });
+  const payload = { ...CC_PRE, tool_input: { command: `echo ${GITHUB}` } };
+  const result = await handleHookEvent(JSON.stringify(payload), { policy, ledger, redactSecrets: false });
+  assert.match(result.stdout, /"permissionDecision":"deny"/);
+  const line = JSON.stringify(ledger.records);
+  assert.equal(line.includes(GITHUB), false);
+  assert.match(line, /ghp_\*\*\*\*9f2a/);
+  assert.match(line, /"decision":"deny"/);
+});
+
+test("secret in tool output is recorded and blocked when configured", async () => {
+  const ledger = new MemoryLedger();
+  const policy = parsePolicy({ defaultAction: "allow", secretAction: "deny", rules: [] });
+  const payload = {
+    ...CC_POST,
+    tool_response: { stdout: `token=${GITHUB}`, stderr: "", interrupted: false, isImage: false },
+  };
+  const result = await handleHookEvent(JSON.stringify(payload), { policy, ledger, redactSecrets: true });
+  assert.match(result.stdout, /"decision":"block"/);
+  assert.equal(result.stdout.includes(GITHUB), false);
+  const line = JSON.stringify(ledger.records);
+  assert.equal(line.includes(GITHUB), false);
+  assert.match(line, /"direction":"result"/);
+});
+
+test("malformed stdin exits 0 and does not throw", async () => {
+  const ledger = new MemoryLedger();
+  const policy = parsePolicy({ defaultAction: "allow", rules: [] });
+  const result = await handleHookEvent("{not json", { policy, ledger, redactSecrets: false });
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.stdout, "");
+  assert.equal(ledger.records.length, 0);
+});
+
+test("codex degrades an ask policy to deny", async () => {
+  const ledger = new MemoryLedger();
+  const policy = parsePolicy({
+    defaultAction: "allow",
+    rules: [{ id: "confirm-write", tool: "Write", action: "ask", reason: "confirm writes" }],
+  });
+  const cc = await handleHookEvent(
+    JSON.stringify({ ...CC_PRE, tool_name: "Write", tool_input: { file_path: "/tmp/a", content: "x" } }),
+    { policy, ledger, redactSecrets: false },
+  );
+  const ccOut = JSON.parse(cc.stdout) as { hookSpecificOutput: { permissionDecision: string } };
+  assert.equal(ccOut.hookSpecificOutput.permissionDecision, "ask");
+
+  const cx = await handleHookEvent(
+    JSON.stringify({ ...CODEX_PRE, tool_name: "Write", tool_input: { command: "" } }),
+    { policy, ledger, redactSecrets: false },
+  );
+  const cxOut = JSON.parse(cx.stdout) as { decision: string; reason: string };
+  assert.equal(cxOut.decision, "block");
+  assert.match(cxOut.reason, /ask degraded to deny/);
+});
+
+test("cli hook records PostToolUse and report shows hook sources", { timeout: 15_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atl-hook-"));
+  const ledger = join(dir, "ledger.jsonl");
+  const policy = join(dir, "policy.json");
+  await writeFile(policy, `${JSON.stringify({ defaultAction: "allow", rules: [] })}\n`, "utf8");
+
+  const allowed = await runHook(`${JSON.stringify(CC_PRE)}\n`, ["--policy", policy, "--ledger", ledger]);
+  assert.equal(allowed.code, 0, allowed.stderr);
+  assert.equal(allowed.stdout, "");
+
+  const post = await runHook(`${JSON.stringify(CC_POST)}\n`, ["--policy", policy, "--ledger", ledger]);
+  assert.equal(post.code, 0, post.stderr);
+
+  const denied = await runHook("{nope", ["--ledger", ledger]);
+  assert.equal(denied.code, 0);
+  assert.equal(denied.stdout, "");
+  assert.match(denied.stderr, /malformed hook stdin/);
+
+  const text = await readFile(ledger, "utf8");
+  assert.match(text, /"source":"hook:claude-code"/);
+  assert.equal(text.includes(GITHUB), false);
+
+  const report = await new Promise<{ code: number | null; stdout: string }>((resolve, reject) => {
+    const child = spawn(process.execPath, [cli, "report", "--ledger", ledger], { stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+    });
+    child.on("error", reject);
+    child.on("exit", (code) => resolve({ code, stdout }));
+  });
+  assert.equal(report.code, 0);
+  assert.match(report.stdout, /hook:claude-code/);
+});

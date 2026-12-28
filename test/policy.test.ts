@@ -97,3 +97,15 @@ test("unnamed rules get stable ids and invalid regexes fail at load", () => {
   assert.throws(() => parsePolicy({ rules: [{ tool: "x", action: "deny", argPatterns: ["("] }] }), /invalid argPattern/);
   assert.throws(() => parsePolicy({ defaultAction: "block" }), /defaultAction/);
 });
+
+test("ask, secretAction, and failClosed parse", () => {
+  const policy = parsePolicy({
+    defaultAction: "allow",
+    secretAction: "deny",
+    failClosed: true,
+    rules: [{ id: "confirm", tool: "Write", action: "ask", reason: "confirm writes" }],
+  });
+  assert.equal(policy.secretAction, "deny");
+  assert.equal(policy.failClosed, true);
+  assert.equal(evaluatePolicy(policy, { server: "claude-code", tool: "Write", arguments: {} }).action, "ask");
+});
