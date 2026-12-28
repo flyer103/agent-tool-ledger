@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Policy `ask` (Claude Code permission prompt; Codex and `wrap` degrade ask to deny), `secretAction`, and `failClosed`.
 - `report` prints per-source call counts so hook traffic is visible next to MCP `wrap` sessions.
 
+### Changed
+
+- Hook docs use `$HOME/.agent-tool-ledger/policy.json` in user-level Claude Code, Codex, and dsh configs. Project-relative policy paths stay limited to project-level configs. The dsh example uses an absolute `configPath`, records the confirmed `dsh plugin` install commands, and notes that dsh does not apply `updatedToolOutput` and that hook `durationMs` is `0` when the host omits a duration.
+
 ## [0.1.0] - 2026-12-28
 
 ### Added
