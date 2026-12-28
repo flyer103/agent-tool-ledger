@@ -6,9 +6,10 @@ import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { constants } from "node:fs";
 
-import { parseArgv, type InitArgs, type ReportArgs, type WrapArgs } from "./args.js";
+import { parseArgv, type HookArgs, type InitArgs, type ReportArgs, type WrapArgs } from "./args.js";
+import { handleHookEvent } from "./hook.js";
 import { openLedger, readLedger } from "./ledger.js";
-import { allowAllPolicy, loadPolicyFile, STARTER_POLICY } from "./policy.js";
+import { allowAllPolicy, loadPolicyFile, STARTER_POLICY, type CompiledPolicy } from "./policy.js";
 import { ProxySession } from "./proxy.js";
 import { buildReport, formatReport } from "./report.js";
 import { VERSION } from "./version.js";
@@ -20,6 +21,7 @@ and context-budget analysis of agent tool calls.
 
 Usage:
   agent-tool-ledger wrap [options] -- <command> [args...]
+  agent-tool-ledger hook [options]
   agent-tool-ledger report [options]
   agent-tool-ledger init [options]
 
@@ -34,6 +36,12 @@ Report:
   --since <duration>   Window such as 30m, 24h, 7d, 1w
   --server <name>      Only this server
   --json               Machine-readable JSON
+
+Hook:
+  --dialect <name>     claude-code or codex (default: detect from the stdin payload)
+  --policy <path>      Policy JSON (default: $AGENT_TOOL_LEDGER_POLICY, or allow all)
+  --ledger <path>      Ledger JSONL (default: $AGENT_TOOL_LEDGER_PATH or ~/.agent-tool-ledger/ledger.jsonl)
+  --redact-secrets     Ask the host to replace secrets in the tool result
 
 Init:
   --out <path>         Output path (default: ./agent-tool-ledger.policy.json)
@@ -112,6 +120,7 @@ async function runWrap(opts: WrapArgs): Promise<number> {
     command: basename(opts.command),
     redactSecrets: opts.redactSecrets,
     ...(policyPath !== undefined ? { policy: policyPath } : {}),
+    source: "wrap",
   };
   await ledger.append(startRecord);
   log(`session ${sessionId} server=${server} ledger=${ledgerPath}`);
@@ -162,6 +171,7 @@ async function runWrap(opts: WrapArgs): Promise<number> {
       sessionId,
       server,
       exitCode: null,
+      source: "wrap",
     });
     await ledger.flush();
     return 127;
@@ -254,6 +264,7 @@ async function runWrap(opts: WrapArgs): Promise<number> {
     server,
     exitCode: spawnFailed ? null : exitCode,
     ...(exitSignal !== null ? { signal: exitSignal } : {}),
+    source: "wrap",
   };
   await ledger.append(endRecord);
   await ledger.flush();
@@ -310,6 +321,60 @@ async function pathExists(path: string): Promise<boolean> {
   }
 }
 
+async function readStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function runHook(opts: HookArgs): Promise<number> {
+  try {
+    const raw = await readStdin();
+    const ledgerPath = resolveLedgerPath(opts.ledger);
+    const policyPath = resolvePolicyPath(opts.policy);
+    let policy: CompiledPolicy = allowAllPolicy();
+    let policyError: string | undefined;
+    if (policyPath !== undefined) {
+      try {
+        policy = await loadPolicyFile(policyPath);
+      } catch (err) {
+        policyError = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    let ledger;
+    try {
+      ledger = await openLedger(ledgerPath);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      log(`ledger unavailable: ${message}`);
+      if (policy.failClosed) {
+        process.stderr.write("agent-tool-ledger fail-closed: ledger unavailable\n");
+        return 2;
+      }
+      return 0;
+    }
+
+    const result = await handleHookEvent(raw, {
+      ...(opts.dialect !== undefined ? { dialect: opts.dialect } : {}),
+      policy,
+      ...(policyError !== undefined ? { policyError } : {}),
+      ledger,
+      redactSecrets: opts.redactSecrets,
+      log,
+    });
+    if (result.stdout.length > 0) process.stdout.write(result.stdout);
+    await ledger.flush();
+    return result.exitCode;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    log(`hook error: ${message}`);
+    return 0;
+  }
+}
+
 async function runInit(opts: InitArgs): Promise<number> {
   const out = resolve(opts.out ?? "agent-tool-ledger.policy.json");
   if (!opts.force && (await pathExists(out))) {
@@ -338,5 +403,6 @@ export async function main(argv: string[]): Promise<number> {
   }
   if (parsed.kind === "init") return runInit(parsed);
   if (parsed.kind === "report") return runReport(parsed);
+  if (parsed.kind === "hook") return runHook(parsed);
   return runWrap(parsed);
 }

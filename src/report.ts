@@ -64,6 +64,7 @@ export interface Report {
     errors: number;
     latencyMs: { p50: number | null; p95: number | null };
     topTools: ToolStat[];
+    sources: Array<{ source: string; count: number }>;
   };
   secrets: SecretRow[];
   context: ContextServer[];
@@ -124,6 +125,15 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
     };
   });
   topTools.sort((a, b) => b.count - a.count || a.server.localeCompare(b.server) || a.tool.localeCompare(b.tool));
+
+  const sourceCounts = new Map<string, number>();
+  for (const call of calls) {
+    const source = call.source ?? "wrap";
+    sourceCounts.set(source, (sourceCounts.get(source) ?? 0) + 1);
+  }
+  const sources = [...sourceCounts.entries()]
+    .map(([source, count]) => ({ source, count }))
+    .sort((a, b) => b.count - a.count || a.source.localeCompare(b.source));
 
   const secrets: SecretRow[] = [];
   for (const call of calls) {
@@ -208,6 +218,7 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
         ),
       },
       topTools,
+      sources,
     },
     secrets,
     context,
@@ -253,6 +264,13 @@ export function formatReport(report: Report, ledgerPath: string): string {
       lines.push(
         `  ${pad(label, 28, "left")} ${pad(tool.count, 5)} ${pad(ms(tool.p50Ms), 7)} ${pad(tool.errors, 4)} ${pad(tool.denied, 4)}`,
       );
+    }
+  }
+  if (report.summary.sources.length > 0) {
+    lines.push("");
+    lines.push("  sources");
+    for (const row of report.summary.sources) {
+      lines.push(`  ${pad(row.source, 28, "left")} ${pad(row.count, 5)}`);
     }
   }
 

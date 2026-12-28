@@ -31,6 +31,7 @@ test("cli help and version", async () => {
   const help = await run(["--help"]);
   assert.equal(help.code, 0);
   assert.match(help.stdout, /wrap/);
+  assert.match(help.stdout, /hook/);
   assert.match(help.stdout, /report/);
   assert.match(help.stdout, /init/);
 

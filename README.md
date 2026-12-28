@@ -151,10 +151,132 @@ command = "npx"
 args = ["-y", "agent-tool-ledger", "wrap", "--name", "filesystem", "--policy", "./agent-tool-ledger.policy.json", "--", "npx", "-y", "@modelcontextprotocol/server-filesystem", "/Users/me/projects"]
 ```
 
+## Use as a hook (Claude Code / Codex / dsh)
+
+`agent-tool-ledger hook` reads one hook event JSON object on stdin. It handles `PreToolUse` and `PostToolUse`. Other events exit 0; `SessionStart` and `Stop`/`SessionEnd` also write a session record.
+
+```bash
+agent-tool-ledger hook --policy ./agent-tool-ledger.policy.json --ledger ~/.agent-tool-ledger/ledger.jsonl
+```
+
+Omit `--dialect` to detect Codex from `turn_id` or `"transcript_path": null`. Otherwise the payload is treated as Claude Code. Pass `--dialect claude-code` or `--dialect codex` to force a host.
+
+On `PreToolUse`, a matching `deny` rule, or a secret in the tool input when `secretAction` is `deny` or `ask`, blocks the call. Claude Code `ask` returns `permissionDecision: "ask"`. Codex has no ask path, so ask becomes deny and the reason says so. On `PostToolUse`, the hook records duration and secret findings. `--redact-secrets` asks the host to replace secrets in the tool result.
+
+Malformed stdin, an unreadable policy, or a ledger write failure is logged to stderr and exits 0, so the host agent keeps running. Set `"failClosed": true` in the policy to deny instead.
+
+Hook ledger lines carry `"source": "hook:claude-code"` or `"source": "hook:codex"`. MCP `wrap` lines carry `"source": "wrap"`. `report` prints those counts.
+
+### Claude Code
+
+`~/.claude/settings.json` or `.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agent-tool-ledger hook --dialect claude-code --policy ./agent-tool-ledger.policy.json"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agent-tool-ledger hook --dialect claude-code --policy ./agent-tool-ledger.policy.json"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+### Codex
+
+`$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`) or a trusted project's `.codex/hooks.json`:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agent-tool-ledger hook --dialect codex --policy ./agent-tool-ledger.policy.json"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agent-tool-ledger hook --dialect codex --policy ./agent-tool-ledger.policy.json"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Codex requires you to review and trust a new hook with `/hooks` before it runs.
+
+### DeepSeek Harness (dsh)
+
+dsh can run an unmodified Claude Code `hooks.json` through `@deepseek-ai/dsh-hooks-claude-code`. Point that bridge at a hooks file whose command is `agent-tool-ledger hook`. The package README documents this mount:
+
+```yaml
+- name: '@deepseek-ai/dsh-hooks-claude-code'
+  config:
+    configPath: ./.claude/hooks.json
+```
+
+`.claude/hooks.json`:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agent-tool-ledger hook --dialect claude-code --policy ./agent-tool-ledger.policy.json"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agent-tool-ledger hook --dialect claude-code --policy ./agent-tool-ledger.policy.json"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+The same command works under `@deepseek-ai/dsh-hooks-codex` with a Codex `hooks.json` and `--dialect codex`. That bridge reduces every tool input to `{ "command": "..." }`, so argument regexes only see that field.
+
 ## Commands
 
 ```text
 agent-tool-ledger wrap [--name <server>] [--policy <path>] [--ledger <path>] [--redact-secrets] -- <cmd> [args...]
+agent-tool-ledger hook [--dialect claude-code|codex] [--policy <path>] [--ledger <path>] [--redact-secrets]
 agent-tool-ledger report [--ledger <path>] [--since <duration>] [--server <name>] [--json]
 agent-tool-ledger init [--out <path>] [--force]
 ```
@@ -187,13 +309,15 @@ agent-tool-ledger init [--out <path>] [--force]
 }
 ```
 
-Rules are evaluated in order. The first match wins. `server` and `tool` are exact strings or globs (`fs_*`, `*_delete`). `argPatterns` are regular expressions matched against the serialized tool arguments; any one pattern is enough. Actions are `allow`, `deny`, and `warn`.
+Rules are evaluated in order. The first match wins. `server` and `tool` are exact strings or globs (`fs_*`, `*_delete`). `argPatterns` are regular expressions matched against the serialized tool arguments; any one pattern is enough. Actions are `allow`, `deny`, `warn`, and `ask`.
+
+Optional policy fields: `secretAction` (`allow`, `warn`, `deny`, or `ask`; default `warn`) decides what a secret finding does, and `failClosed` (default `false`) makes hook observation failures deny instead of exiting 0.
 
 On `deny`, the request is not forwarded. The client receives a JSON-RPC result with `isError: true` and a message of the form `Blocked by agent-tool-ledger policy (<rule>): <reason>`.
 
 ## What gets recorded
 
-Each ledger line is a versioned JSON object: `session_start`, `tools_catalog`, `tool_call`, or `session_end`.
+Each ledger line is a versioned JSON object: `session_start`, `tools_catalog`, `tool_call`, or `session_end`. Records may include `source` (`wrap`, `hook:claude-code`, or `hook:codex`).
 
 A `tool_call` stores the timestamp, session, server, tool, decision, optional matched rule, duration, argument and result sizes, error flag, and secret findings. Findings keep a rule id, direction (`arg` or `result`), and a masked preview such as `ghp_****9f2a`. Raw secrets and raw arguments are not written.
 

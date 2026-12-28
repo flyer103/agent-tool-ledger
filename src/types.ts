@@ -1,4 +1,4 @@
-export type Decision = "allow" | "deny" | "warn";
+export type Decision = "allow" | "deny" | "warn" | "ask";
 
 export type SecretDirection = "arg" | "result";
 
@@ -31,6 +31,7 @@ export interface SessionStartRecord {
   command: string;
   redactSecrets: boolean;
   policy?: string;
+  source?: string;
 }
 
 export interface ToolsCatalogRecord {
@@ -43,6 +44,7 @@ export interface ToolsCatalogRecord {
   duplicates: DuplicateGroup[];
   totalEstTokens: number;
   totalBytes: number;
+  source?: string;
 }
 
 export interface ToolCallRecord {
@@ -59,6 +61,7 @@ export interface ToolCallRecord {
   resultBytes: number;
   isError: boolean;
   secretFindings: SecretFinding[];
+  source?: string;
 }
 
 export interface SessionEndRecord {
@@ -69,6 +72,7 @@ export interface SessionEndRecord {
   server: string;
   exitCode: number | null;
   signal?: string;
+  source?: string;
 }
 
 export type LedgerRecord =

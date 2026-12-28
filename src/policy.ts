@@ -20,8 +20,12 @@ export interface CompiledRule {
   reason?: string;
 }
 
+export type SecretAction = Decision;
+
 export interface CompiledPolicy {
   defaultAction: Decision;
+  secretAction: SecretAction;
+  failClosed: boolean;
   rules: CompiledRule[];
 }
 
@@ -37,7 +41,7 @@ export interface CallMatchInput {
   arguments: unknown;
 }
 
-const ACTIONS = new Set<Decision>(["allow", "deny", "warn"]);
+const ACTIONS = new Set<Decision>(["allow", "deny", "warn", "ask"]);
 
 export const STARTER_POLICY = {
   defaultAction: "allow",
@@ -66,7 +70,7 @@ export const STARTER_POLICY = {
 } as const;
 
 export function allowAllPolicy(): CompiledPolicy {
-  return { defaultAction: "allow", rules: [] };
+  return { defaultAction: "allow", secretAction: "warn", failClosed: false, rules: [] };
 }
 
 export function globMatch(pattern: string, value: string): boolean {
@@ -107,9 +111,23 @@ export function parsePolicy(raw: unknown, source = "policy"): CompiledPolicy {
   let defaultAction: Decision = "allow";
   if (obj.defaultAction !== undefined) {
     if (!isDecision(obj.defaultAction)) {
-      throw new Error(`${source}: defaultAction must be allow, deny, or warn`);
+      throw new Error(`${source}: defaultAction must be allow, deny, warn, or ask`);
     }
     defaultAction = obj.defaultAction;
+  }
+  let secretAction: SecretAction = "warn";
+  if (obj.secretAction !== undefined) {
+    if (!isDecision(obj.secretAction)) {
+      throw new Error(`${source}: secretAction must be allow, deny, warn, or ask`);
+    }
+    secretAction = obj.secretAction;
+  }
+  let failClosed = false;
+  if (obj.failClosed !== undefined) {
+    if (typeof obj.failClosed !== "boolean") {
+      throw new Error(`${source}: failClosed must be a boolean`);
+    }
+    failClosed = obj.failClosed;
   }
   if (obj.rules !== undefined && !Array.isArray(obj.rules)) {
     throw new Error(`${source}: rules must be an array`);
@@ -123,7 +141,7 @@ export function parsePolicy(raw: unknown, source = "policy"): CompiledPolicy {
     }
     const rule = item as Record<string, unknown>;
     if (!isDecision(rule.action)) {
-      throw new Error(`${source}: rule ${i} action must be allow, deny, or warn`);
+      throw new Error(`${source}: rule ${i} action must be allow, deny, warn, or ask`);
     }
     const id = optionalString(rule.id, "id", `${source}: rule ${i}`) ?? `rule[${i}]`;
     const server = optionalString(rule.server, "server", `${source}: rule ${id}`);
@@ -152,7 +170,7 @@ export function parsePolicy(raw: unknown, source = "policy"): CompiledPolicy {
     if (reason !== undefined) compiled.reason = reason;
     rules.push(compiled);
   }
-  return { defaultAction, rules };
+  return { defaultAction, secretAction, failClosed, rules };
 }
 
 export async function loadPolicyFile(path: string): Promise<CompiledPolicy> {

@@ -5,6 +5,15 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `agent-tool-ledger hook` reads one Claude Code or Codex hook event on stdin, applies the existing policy and secret scanner, and appends ledger records tagged `hook:claude-code` or `hook:codex`.
+- Dialect auto-detect from `turn_id` or a null `transcript_path`, with `--dialect claude-code|codex` to force a host.
+- Policy `ask` (Claude Code permission prompt; Codex and `wrap` degrade ask to deny), `secretAction`, and `failClosed`.
+- `report` prints per-source call counts so hook traffic is visible next to MCP `wrap` sessions.
+
 ## [0.1.0] - 2026-12-28
 
 ### Added

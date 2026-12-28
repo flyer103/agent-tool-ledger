@@ -132,8 +132,11 @@ export class ProxySession {
     const startedAt = this.now();
     const argBytes = byteLength(args);
 
-    if (decision.action === "deny") {
-      const text = blockedMessage(decision);
+    if (decision.action === "deny" || decision.action === "ask") {
+      const text =
+        decision.action === "ask"
+          ? `${blockedMessage({ ...decision, action: "deny" })} (ask degraded to deny: wrap has no approver)`
+          : blockedMessage(decision);
       const result = {
         content: [{ type: "text", text }],
         isError: true,
@@ -223,6 +226,7 @@ export class ProxySession {
       duplicates: analysis.duplicates,
       totalEstTokens: analysis.totalEstTokens,
       totalBytes: analysis.totalBytes,
+      source: "wrap",
     });
     this.log(`catalog ${this.opts.server} tools=${analysis.tools.length} tokens=${analysis.totalEstTokens}`);
   }
@@ -298,6 +302,7 @@ export class ProxySession {
       resultBytes: input.resultBytes,
       isError: input.isError,
       secretFindings: input.secretFindings,
+      source: "wrap",
     };
     if (input.matchedRule !== undefined) record.matchedRule = input.matchedRule;
     return record;
