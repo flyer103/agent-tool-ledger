@@ -1,0 +1,48 @@
+{
+  "name": "agent-tool-ledger",
+  "version": "0.1.0",
+  "description": "Local stdio MCP proxy for auditing, policy enforcement, secret-leak detection, and context budget analysis of AI Agent tool calls.",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "agent",
+    "audit",
+    "policy",
+    "secrets",
+    "stdio",
+    "proxy",
+    "ledger",
+    "context-budget"
+  ],
+  "homepage": "https://github.com/flyer103/agent-tool-ledger#readme",
+  "bugs": {
+    "url": "https://github.com/flyer103/agent-tool-ledger/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/flyer103/agent-tool-ledger.git"
+  },
+  "license": "MIT",
+  "author": "flyer103",
+  "type": "module",
+  "bin": {
+    "agent-tool-ledger": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node -e \"import('node:fs').then(fs => fs.chmodSync('dist/cli.js', 0o755))\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test --test-reporter spec dist-test/test/*.test.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "typescript": "^5.7.3"
+  }
+}

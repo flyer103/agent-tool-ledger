@@ -1,0 +1,20 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - 2026-12-28
+
+### Added
+
+- Transparent newline-delimited JSON-RPC 2.0 stdio proxy (`agent-tool-ledger wrap`) that forwards MCP frames to an upstream server without re-registering the protocol.
+- Immutable JSONL audit ledger at `~/.agent-tool-ledger/ledger.jsonl`, overridable with `--ledger` or `AGENT_TOOL_LEDGER_PATH`.
+- Policy engine with `defaultAction`, ordered rules, server/tool globs, and argument regexes. Denied `tools/call` requests are not forwarded and return an MCP `isError` result.
+- Bidirectional secret-leak detection for common credential formats, with masked previews in the ledger and optional `--redact-secrets` rewriting of inbound tool results.
+- Context-budget snapshots from `tools/list`, including schema size, estimated tokens, duplicate detection, bloated tools, and unused-tool reclaim estimates.
+- `report` (human and `--json`), `init`, `--help`, and `--version`.
+- MIT license. Zero runtime dependencies.
+
+[0.1.0]: https://github.com/flyer103/agent-tool-ledger/releases/tag/v0.1.0

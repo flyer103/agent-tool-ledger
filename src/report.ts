@@ -1,0 +1,314 @@
+import { BLOAT_TOKEN_THRESHOLD } from "./catalog.js";
+import { parseSince } from "./duration.js";
+import { filterRecords } from "./ledger.js";
+import type {
+  DuplicateGroup,
+  LedgerRecord,
+  SecretFinding,
+  ToolCallRecord,
+  ToolsCatalogRecord,
+} from "./types.js";
+import { VERSION } from "./version.js";
+
+export interface ReportFilter {
+  since?: string;
+  server?: string;
+  now?: number;
+}
+
+export interface ToolStat {
+  server: string;
+  tool: string;
+  count: number;
+  errors: number;
+  denied: number;
+  p50Ms: number | null;
+}
+
+export interface SecretRow {
+  ts: string;
+  sessionId: string;
+  server: string;
+  tool: string;
+  direction: SecretFinding["direction"];
+  ruleId: string;
+  preview: string;
+  redacted: boolean;
+}
+
+export interface ContextServer {
+  server: string;
+  toolCount: number;
+  schemaTokensPerTurn: number;
+  schemaBytes: number;
+  bloated: Array<{ name: string; estTokens: number; bytes: number }>;
+  unused: Array<{ name: string; estTokens: number }>;
+  reclaimableTokens: number;
+  duplicates: DuplicateGroup[];
+}
+
+export interface Report {
+  version: string;
+  generatedAt: string;
+  window: {
+    since: string | null;
+    sinceLabel: string | null;
+    server: string | null;
+  };
+  summary: {
+    sessions: number;
+    total: number;
+    allowed: number;
+    denied: number;
+    warned: number;
+    errors: number;
+    latencyMs: { p50: number | null; p95: number | null };
+    topTools: ToolStat[];
+  };
+  secrets: SecretRow[];
+  context: ContextServer[];
+}
+
+/** Nearest-rank percentile. `p` is 0-100. */
+export function percentile(values: number[], p: number): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const index = Math.ceil((p / 100) * sorted.length) - 1;
+  const clamped = Math.max(0, Math.min(sorted.length - 1, index));
+  return sorted[clamped] ?? null;
+}
+
+function isToolCall(record: LedgerRecord): record is ToolCallRecord {
+  return record.type === "tool_call";
+}
+
+function isCatalog(record: LedgerRecord): record is ToolsCatalogRecord {
+  return record.type === "tools_catalog";
+}
+
+export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}): Report {
+  const now = filter.now ?? Date.now();
+  const sinceMs = filter.since !== undefined ? parseSince(filter.since, now) : undefined;
+  const filtered = filterRecords(records, {
+    ...(sinceMs !== undefined ? { sinceMs } : {}),
+    ...(filter.server !== undefined ? { server: filter.server } : {}),
+  });
+
+  const calls = filtered.filter(isToolCall);
+  const forwarded = calls.filter((call) => call.decision !== "deny");
+
+  const allowed = calls.filter((call) => call.decision === "allow").length;
+  const denied = calls.filter((call) => call.decision === "deny").length;
+  const warned = calls.filter((call) => call.decision === "warn").length;
+  const errors = calls.filter((call) => call.isError && call.decision !== "deny").length;
+  const sessions = filtered.filter((record) => record.type === "session_start").length;
+
+  const toolMap = new Map<string, ToolCallRecord[]>();
+  for (const call of calls) {
+    const key = `${call.server}\0${call.tool}`;
+    const list = toolMap.get(key) ?? [];
+    list.push(call);
+    toolMap.set(key, list);
+  }
+
+  const topTools: ToolStat[] = [...toolMap.entries()].map(([key, list]) => {
+    const [server, tool] = key.split("\0");
+    const latencies = list.filter((call) => call.decision !== "deny").map((call) => call.durationMs);
+    return {
+      server: server ?? "",
+      tool: tool ?? "",
+      count: list.length,
+      errors: list.filter((call) => call.isError && call.decision !== "deny").length,
+      denied: list.filter((call) => call.decision === "deny").length,
+      p50Ms: percentile(latencies, 50),
+    };
+  });
+  topTools.sort((a, b) => b.count - a.count || a.server.localeCompare(b.server) || a.tool.localeCompare(b.tool));
+
+  const secrets: SecretRow[] = [];
+  for (const call of calls) {
+    for (const finding of call.secretFindings) {
+      secrets.push({
+        ts: call.ts,
+        sessionId: call.sessionId,
+        server: call.server,
+        tool: call.tool,
+        direction: finding.direction,
+        ruleId: finding.ruleId,
+        preview: finding.preview,
+        redacted: finding.redacted === true,
+      });
+    }
+  }
+
+  const catalogs = new Map<string, ToolsCatalogRecord>();
+  for (const record of filtered) {
+    if (!isCatalog(record)) continue;
+    const prev = catalogs.get(record.server);
+    if (!prev || Date.parse(record.ts) >= Date.parse(prev.ts)) {
+      catalogs.set(record.server, record);
+    }
+  }
+
+  const callsByServerTool = new Map<string, number>();
+  for (const call of calls) {
+    const key = `${call.server}\0${call.tool}`;
+    callsByServerTool.set(key, (callsByServerTool.get(key) ?? 0) + 1);
+  }
+
+  const context: ContextServer[] = [...catalogs.values()]
+    .sort((a, b) => a.server.localeCompare(b.server))
+    .map((catalog) => {
+      const bloated = catalog.tools
+        .filter((tool) => tool.estTokens > BLOAT_TOKEN_THRESHOLD)
+        .map((tool) => ({ name: tool.name, estTokens: tool.estTokens, bytes: tool.bytes }))
+        .sort((a, b) => b.estTokens - a.estTokens || a.name.localeCompare(b.name));
+      const unused = catalog.tools
+        .filter((tool) => (callsByServerTool.get(`${catalog.server}\0${tool.name}`) ?? 0) === 0)
+        .map((tool) => ({ name: tool.name, estTokens: tool.estTokens }))
+        .sort((a, b) => b.estTokens - a.estTokens || a.name.localeCompare(b.name));
+      const reclaimableTokens = unused.reduce((sum, tool) => sum + tool.estTokens, 0);
+      const schemaTokensPerTurn = catalog.tools.reduce((sum, tool) => sum + tool.estTokens, 0);
+      const schemaBytes = catalog.tools.reduce((sum, tool) => sum + tool.bytes, 0);
+      return {
+        server: catalog.server,
+        toolCount: catalog.tools.length,
+        schemaTokensPerTurn,
+        schemaBytes,
+        bloated,
+        unused,
+        reclaimableTokens,
+        duplicates: catalog.duplicates,
+      };
+    });
+
+  return {
+    version: VERSION,
+    generatedAt: new Date(now).toISOString(),
+    window: {
+      since: sinceMs !== undefined ? new Date(sinceMs).toISOString() : null,
+      sinceLabel: filter.since ?? null,
+      server: filter.server ?? null,
+    },
+    summary: {
+      sessions,
+      total: calls.length,
+      allowed,
+      denied,
+      warned,
+      errors,
+      latencyMs: {
+        p50: percentile(
+          forwarded.map((call) => call.durationMs),
+          50,
+        ),
+        p95: percentile(
+          forwarded.map((call) => call.durationMs),
+          95,
+        ),
+      },
+      topTools,
+    },
+    secrets,
+    context,
+  };
+}
+
+function pad(value: string | number, width: number, align: "left" | "right" = "right"): string {
+  const text = String(value);
+  if (text.length >= width) return text;
+  const gap = " ".repeat(width - text.length);
+  return align === "left" ? `${text}${gap}` : `${gap}${text}`;
+}
+
+function ms(value: number | null): string {
+  return value === null ? "n/a" : `${value}ms`;
+}
+
+export function formatReport(report: Report, ledgerPath: string): string {
+  const lines: string[] = [];
+  lines.push(`agent-tool-ledger ${report.version}`);
+  lines.push("");
+  lines.push(`window:   ${report.window.sinceLabel ? `last ${report.window.sinceLabel}` : "all time"}`);
+  lines.push(`server:   ${report.window.server ?? "all"}`);
+  lines.push(`sessions: ${report.summary.sessions}`);
+  lines.push(`ledger:   ${ledgerPath}`);
+  lines.push("");
+  lines.push("Call Summary");
+  lines.push(`  calls     ${report.summary.total}`);
+  lines.push(`  allowed   ${report.summary.allowed}`);
+  lines.push(`  denied    ${report.summary.denied}`);
+  lines.push(`  warned    ${report.summary.warned}`);
+  lines.push(`  errors    ${report.summary.errors}`);
+  lines.push(`  latency   p50 ${ms(report.summary.latencyMs.p50)}   p95 ${ms(report.summary.latencyMs.p95)}`);
+  lines.push("");
+  if (report.summary.topTools.length === 0) {
+    lines.push("  top tools  none");
+  } else {
+    lines.push("  top tools");
+    lines.push(`  ${pad("tool", 28, "left")} ${pad("calls", 5)} ${pad("p50", 7)} ${pad("err", 4)} ${pad("deny", 4)}`);
+    for (const tool of report.summary.topTools.slice(0, 12)) {
+      const name = `${tool.server}/${tool.tool}`;
+      const label = name.length > 28 ? `${name.slice(0, 25)}...` : name;
+      lines.push(
+        `  ${pad(label, 28, "left")} ${pad(tool.count, 5)} ${pad(ms(tool.p50Ms), 7)} ${pad(tool.errors, 4)} ${pad(tool.denied, 4)}`,
+      );
+    }
+  }
+
+  lines.push("");
+  lines.push("Secret Leak Findings");
+  if (report.secrets.length === 0) {
+    lines.push("  none");
+  } else {
+    lines.push(
+      `  ${pad("direction", 9, "left")} ${pad("rule", 20, "left")} ${pad("preview", 22, "left")} tool`,
+    );
+    for (const finding of report.secrets.slice(0, 20)) {
+      const tool = `${finding.server}/${finding.tool}`;
+      const flag = finding.redacted ? " redacted" : "";
+      lines.push(
+        `  ${pad(finding.direction, 9, "left")} ${pad(finding.ruleId, 20, "left")} ${pad(finding.preview, 22, "left")} ${tool}${flag}`,
+      );
+    }
+    if (report.secrets.length > 20) {
+      lines.push(`  … and ${report.secrets.length - 20} more`);
+    }
+  }
+
+  lines.push("");
+  lines.push("Context Budget");
+  if (report.context.length === 0) {
+    lines.push("  none");
+  } else {
+    for (const server of report.context) {
+      lines.push(
+        `  ${server.server}  ${server.toolCount} tools  ${server.schemaTokensPerTurn} tok/turn  reclaim ${server.reclaimableTokens} tok/turn`,
+      );
+      if (server.bloated.length > 0) {
+        lines.push("    bloated");
+        for (const tool of server.bloated.slice(0, 12)) {
+          lines.push(`      ${pad(tool.name, 28, "left")} ${pad(tool.estTokens, 6)} tok`);
+        }
+      }
+      if (server.unused.length > 0) {
+        lines.push("    unused");
+        for (const tool of server.unused.slice(0, 12)) {
+          lines.push(`      ${pad(tool.name, 28, "left")} ${pad(tool.estTokens, 6)} tok`);
+        }
+        if (server.unused.length > 12) {
+          lines.push(`      … and ${server.unused.length - 12} more`);
+        }
+      }
+      if (server.duplicates.length > 0) {
+        lines.push("    duplicates");
+        for (const group of server.duplicates) {
+          lines.push(`      ${group.kind} ${group.value}  →  ${group.tools.join(", ")}`);
+        }
+      }
+    }
+  }
+
+  lines.push("");
+  return lines.join("\n");
+}

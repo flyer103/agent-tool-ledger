@@ -1,0 +1,10 @@
+node_modules/
+dist/
+dist-test/
+*.tsbuildinfo
+.agent-tool-ledger/
+ledger.jsonl
+*.log
+.DS_Store
+coverage/
+agent-tool-ledger.policy.json
