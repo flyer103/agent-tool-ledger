@@ -1,0 +1,175 @@
+export interface WrapArgs {
+  kind: "wrap";
+  name?: string;
+  policy?: string;
+  ledger?: string;
+  redactSecrets: boolean;
+  command: string;
+  args: string[];
+}
+
+export interface ReportArgs {
+  kind: "report";
+  ledger?: string;
+  since?: string;
+  server?: string;
+  json: boolean;
+}
+
+export interface InitArgs {
+  kind: "init";
+  out?: string;
+  force: boolean;
+}
+
+export interface HelpArgs {
+  kind: "help";
+}
+
+export interface VersionArgs {
+  kind: "version";
+}
+
+export interface ErrorArgs {
+  kind: "error";
+  message: string;
+}
+
+export type ParsedArgs = WrapArgs | ReportArgs | InitArgs | HelpArgs | VersionArgs | ErrorArgs;
+
+function takeValue(argv: string[], index: number, flag: string): { value: string; next: number } | ErrorArgs {
+  const value = argv[index + 1];
+  if (value === undefined || value.startsWith("-")) {
+    return { kind: "error", message: `${flag} requires a value` };
+  }
+  return { value, next: index + 1 };
+}
+
+export function parseArgv(argv: string[]): ParsedArgs {
+  if (argv.length === 0) return { kind: "help" };
+
+  const head = argv[0];
+  if (head === "--help" || head === "-h" || head === "help") return { kind: "help" };
+  if (head === "--version" || head === "-v") return { kind: "version" };
+
+  if (head === "wrap") return parseWrap(argv.slice(1));
+  if (head === "report") return parseReport(argv.slice(1));
+  if (head === "init") return parseInit(argv.slice(1));
+
+  return { kind: "error", message: `unknown command ${JSON.stringify(head)}` };
+}
+
+function parseWrap(argv: string[]): ParsedArgs {
+  let name: string | undefined;
+  let policy: string | undefined;
+  let ledger: string | undefined;
+  let redactSecrets = false;
+  let i = 0;
+
+  while (i < argv.length) {
+    const arg = argv[i]!;
+    if (arg === "--") {
+      const rest = argv.slice(i + 1);
+      const command = rest[0];
+      if (command === undefined) {
+        return { kind: "error", message: "wrap requires a command after --" };
+      }
+      const parsed: WrapArgs = {
+        kind: "wrap",
+        redactSecrets,
+        command,
+        args: rest.slice(1),
+      };
+      if (name !== undefined) parsed.name = name;
+      if (policy !== undefined) parsed.policy = policy;
+      if (ledger !== undefined) parsed.ledger = ledger;
+      return parsed;
+    }
+    if (arg === "--help" || arg === "-h") return { kind: "help" };
+    if (arg === "--version" || arg === "-v") return { kind: "version" };
+    if (arg === "--redact-secrets") {
+      redactSecrets = true;
+      i += 1;
+      continue;
+    }
+    if (arg === "--name" || arg === "--policy" || arg === "--ledger") {
+      const taken = takeValue(argv, i, arg);
+      if ("kind" in taken) return taken;
+      if (arg === "--name") name = taken.value;
+      if (arg === "--policy") policy = taken.value;
+      if (arg === "--ledger") ledger = taken.value;
+      i = taken.next + 1;
+      continue;
+    }
+    if (arg.startsWith("-")) {
+      return { kind: "error", message: `unknown wrap flag ${arg}` };
+    }
+    return { kind: "error", message: "wrap requires -- before the upstream command" };
+  }
+
+  return { kind: "error", message: "wrap requires -- <command> [args...]" };
+}
+
+function parseReport(argv: string[]): ParsedArgs {
+  let ledger: string | undefined;
+  let since: string | undefined;
+  let server: string | undefined;
+  let json = false;
+  let i = 0;
+
+  while (i < argv.length) {
+    const arg = argv[i]!;
+    if (arg === "--help" || arg === "-h") return { kind: "help" };
+    if (arg === "--version" || arg === "-v") return { kind: "version" };
+    if (arg === "--json") {
+      json = true;
+      i += 1;
+      continue;
+    }
+    if (arg === "--ledger" || arg === "--since" || arg === "--server") {
+      const taken = takeValue(argv, i, arg);
+      if ("kind" in taken) return taken;
+      if (arg === "--ledger") ledger = taken.value;
+      if (arg === "--since") since = taken.value;
+      if (arg === "--server") server = taken.value;
+      i = taken.next + 1;
+      continue;
+    }
+    return { kind: "error", message: `unknown report argument ${arg}` };
+  }
+
+  const parsed: ReportArgs = { kind: "report", json };
+  if (ledger !== undefined) parsed.ledger = ledger;
+  if (since !== undefined) parsed.since = since;
+  if (server !== undefined) parsed.server = server;
+  return parsed;
+}
+
+function parseInit(argv: string[]): ParsedArgs {
+  let out: string | undefined;
+  let force = false;
+  let i = 0;
+
+  while (i < argv.length) {
+    const arg = argv[i]!;
+    if (arg === "--help" || arg === "-h") return { kind: "help" };
+    if (arg === "--version" || arg === "-v") return { kind: "version" };
+    if (arg === "--force") {
+      force = true;
+      i += 1;
+      continue;
+    }
+    if (arg === "--out") {
+      const taken = takeValue(argv, i, arg);
+      if ("kind" in taken) return taken;
+      out = taken.value;
+      i = taken.next + 1;
+      continue;
+    }
+    return { kind: "error", message: `unknown init argument ${arg}` };
+  }
+
+  const parsed: InitArgs = { kind: "init", force };
+  if (out !== undefined) parsed.out = out;
+  return parsed;
+}

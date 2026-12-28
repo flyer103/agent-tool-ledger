@@ -1,8 +1,12 @@
 node_modules/
 dist/
-coverage/
+dist-test/
+*.tsbuildinfo
+.agent-tool-ledger/
+ledger.jsonl
 *.log
 .DS_Store
 .env
 .env.*
-*.tsbuildinfo
+coverage/
+agent-tool-ledger.policy.json

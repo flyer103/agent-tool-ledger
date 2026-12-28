@@ -1,170 +1,68 @@
-import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { PassThrough } from 'node:stream';
-import { describe, it } from 'node:test';
-import {
-  approvalSpecsFromEnv,
-  main,
-  parseApprovalSpecs,
-  parseCommand,
-  writeStarterPolicy,
-} from '../src/cli.js';
-import { loadPolicyFile } from '../src/infra/policy-file.js';
-import { confirmOnTty, type TtyHandles } from '../src/infra/tty-confirm.js';
-import { resolveConfirm } from '../src/proxy/confirm.js';
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtemp, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
-describe('cli parsing', () => {
-  it('parses proxy, report, and init arguments', () => {
-    const proxy = parseCommand([
-      'proxy',
-      '--name',
-      'filesystem',
-      '--policy',
-      './agent-tool-ledger.yaml',
-      '--ledger',
-      '~/ledger.jsonl',
-      '--redact-secrets',
-      '--scan-arguments=false',
-      '--approve',
-      'filesystem/write_file',
-      '--approve',
-      'github/create_issue',
-      '--confirm-timeout-ms',
-      '1000',
-      '--confirm-tty=false',
-      '--',
-      'npx',
-      '-y',
-      '@modelcontextprotocol/server-filesystem',
-      '/tmp',
-    ]);
-    assert.equal(proxy.kind, 'proxy');
-    if (proxy.kind !== 'proxy') return;
-    assert.equal(proxy.name, 'filesystem');
-    assert.equal(proxy.redactSecrets, true);
-    assert.equal(proxy.scanArguments, false);
-    assert.equal(proxy.confirmTty, false);
-    assert.equal(proxy.confirmTimeoutMs, 1000);
-    assert.deepEqual(proxy.approve, ['filesystem/write_file', 'github/create_issue']);
-    assert.deepEqual(proxy.args, ['-y', '@modelcontextprotocol/server-filesystem', '/tmp']);
-    assert.equal(proxy.command, 'npx');
-    const defaults = parseCommand(['proxy', '--', 'server']);
-    assert.equal(defaults.kind, 'proxy');
-    if (defaults.kind === 'proxy') {
-      assert.equal(defaults.confirmTty, false);
-      assert.equal(defaults.scanArguments, true);
-      assert.equal(defaults.redactSecrets, false);
-    }
+const cli = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
 
-    const report = parseCommand([
-      'report',
-      '--since',
-      '7d',
-      '--server',
-      'filesystem',
-      '--format',
-      'json',
-    ]);
-    assert.deepEqual(report.kind === 'report' ? report.format : '', 'json');
-    const init = parseCommand(['init', '--out', 'policy.yaml', '--force']);
-    assert.equal(init.kind, 'init');
-    assert.equal(parseCommand(['--help']).kind, 'help');
-    assert.equal(parseCommand(['--version']).kind, 'version');
-    assert.equal(parseCommand(['proxy']).kind, 'error');
-    assert.equal(parseCommand(['nope']).kind, 'error');
-    assert.match(
-      parseCommand(['proxy', '--confirm-timeout-ms', 'nope', '--', 'server']).kind === 'error'
-        ? (
-            parseCommand(['proxy', '--confirm-timeout-ms', 'nope', '--', 'server']) as {
-              message: string;
-            }
-          ).message
-        : '',
-      /confirm-timeout-ms/,
-    );
-  });
-
-  it('parses approval specs from flags and the environment', () => {
-    assert.deepEqual(parseApprovalSpecs(['fs/write_file', 'github/search']), [
-      { server: 'fs', tool: 'write_file' },
-      { server: 'github', tool: 'search' },
-    ]);
-    assert.throws(() => parseApprovalSpecs(['noslash']), /server\/tool/);
-    assert.deepEqual(approvalSpecsFromEnv({ AGENT_TOOL_LEDGER_APPROVE: ' fs/a , ,github/b ' }), [
-      'fs/a',
-      'github/b',
-    ]);
-  });
-
-  it('writes a starter policy once unless --force is set', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'init-'));
-    const target = writeStarterPolicy(join(dir, 'nested', 'agent-tool-ledger.yaml'), false);
-    const policy = loadPolicyFile(target);
-    assert.equal(policy.version, 1);
-    assert.equal(policy.defaultEffect, 'allow');
-    assert.throws(() => writeStarterPolicy(target, false), /overwrite/);
-    writeStarterPolicy(target, true);
-    const stdout = new PassThrough();
-    const stderr = new PassThrough();
-    const code = await main(['--version'], { stdout, stderr });
-    assert.equal(code, 0);
-    assert.match(stdout.read()?.toString('utf8') ?? '', /^0\.1\.0/);
-  });
-});
-
-describe('confirmation flow', () => {
-  it('reads yes, no, and timeout from a fake terminal and skips a disabled tty', async () => {
-    const yes = await confirmOnTty('Allow? [y/N]', 1000, () => pair('y\n'));
-    assert.equal(yes, 'yes');
-    const no = await confirmOnTty('Allow? [y/N]', 1000, () => pair('\n'));
-    assert.equal(no, 'no');
-    const declined = await confirmOnTty('Allow? [y/N]', 1000, () => pair('n\n'));
-    assert.equal(declined, 'no');
-    const timedOut = await confirmOnTty('Allow? [y/N]', 20, () => pair());
-    assert.equal(timedOut, 'timeout');
-    assert.equal(await confirmOnTty('Allow?', 20, () => null), 'unavailable');
-
-    const decision = {
-      effect: 'confirm' as const,
-      action: 'block' as const,
-      via: 'rule' as const,
-      ruleId: 'c',
-    };
-    const approved = await resolveConfirm(decision, {
-      prompt: 'Allow?',
-      timeoutMs: 1000,
-      ttyEnabled: true,
-      openTty: () => pair('yes\n'),
+function run(args: string[], cwd?: string): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [cli, ...args], {
+      cwd,
+      stdio: ["ignore", "pipe", "pipe"],
     });
-    assert.equal(approved.action, 'forward');
-    assert.equal(approved.via, 'tty');
-    const headless = await resolveConfirm(decision, {
-      prompt: 'Allow?',
-      timeoutMs: 1000,
-      ttyEnabled: false,
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
     });
-    assert.equal(headless.confirmResolution, 'disabled');
-    assert.equal(headless.action, 'block');
-    const already = await resolveConfirm(
-      { effect: 'confirm', action: 'forward', via: 'approval', ruleId: 'c' },
-      { prompt: 'Allow?', timeoutMs: 1000, ttyEnabled: false },
-    );
-    assert.equal(already.confirmResolution, 'approved');
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+    child.on("error", reject);
+    child.on("exit", (code) => resolve({ code, stdout, stderr }));
   });
-});
-
-function pair(line?: string): TtyHandles {
-  const input = new PassThrough();
-  const output = new PassThrough();
-  if (line !== undefined) input.write(line);
-  return {
-    input,
-    output,
-    close() {
-      input.end();
-      output.end();
-    },
-  };
 }
+
+test("cli help and version", async () => {
+  const help = await run(["--help"]);
+  assert.equal(help.code, 0);
+  assert.match(help.stdout, /wrap/);
+  assert.match(help.stdout, /report/);
+  assert.match(help.stdout, /init/);
+
+  const version = await run(["--version"]);
+  assert.equal(version.code, 0);
+  assert.equal(version.stdout.trim(), "0.1.0");
+
+  const shebang = await readFile(cli, "utf8");
+  assert.equal(shebang.startsWith("#!/usr/bin/env node"), true);
+});
+
+test("init writes a starter policy and refuses to overwrite without --force", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atl-init-"));
+  const out = join(dir, "agent-tool-ledger.policy.json");
+  const first = await run(["init", "--out", out]);
+  assert.equal(first.code, 0);
+  const policy = JSON.parse(await readFile(out, "utf8")) as { defaultAction: string; rules: unknown[] };
+  assert.equal(policy.defaultAction, "allow");
+  assert.ok(policy.rules.length > 0);
+
+  const second = await run(["init", "--out", out]);
+  assert.equal(second.code, 1);
+  assert.match(second.stderr, /already exists/);
+
+  const forced = await run(["init", "--out", out, "--force"]);
+  assert.equal(forced.code, 0);
+});
+
+test("unknown commands and bad wrap usage exit 2", async () => {
+  const unknown = await run(["nope"]);
+  assert.equal(unknown.code, 2);
+  const wrap = await run(["wrap", "--name", "fs"]);
+  assert.equal(wrap.code, 2);
+  assert.match(wrap.stderr, /wrap requires/);
+});

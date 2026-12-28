@@ -1,168 +1,151 @@
-import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
-import { estimateTokens, measureTool, VERBOSE_TOKEN_THRESHOLD } from '../src/domain/budget.js';
-import type { LedgerRecord, ToolCallRecord } from '../src/domain/records.js';
-import { average, buildReport, parseSince, percentile } from '../src/report/aggregate.js';
-import { renderJson, renderText } from '../src/report/render.js';
+import assert from "node:assert/strict";
+import { test } from "node:test";
 
-describe('context budget math', () => {
-  it('estimates tokens as ceil(bytes / 4) from the full tool definition', () => {
-    assert.equal(estimateTokens(0), 0);
-    assert.equal(estimateTokens(1), 1);
-    assert.equal(estimateTokens(4), 1);
-    assert.equal(estimateTokens(5), 2);
-    const measured = measureTool({
-      name: 'verbose_unused',
-      description: 'V'.repeat(4000),
-      inputSchema: { type: 'object' },
-    });
-    assert.equal(measured.estimatedTokens, estimateTokens(measured.definitionBytes));
-    assert.equal(measured.estimatedTokens >= VERBOSE_TOKEN_THRESHOLD, true);
-  });
-});
+import { buildReport, formatReport, percentile } from "../src/report.js";
+import type { LedgerRecord, ToolCallRecord, ToolsCatalogRecord } from "../src/types.js";
 
-describe('report aggregation', () => {
-  it('counts effects, latency, leaks, and flags verbose or unused tools', () => {
-    const records: LedgerRecord[] = [
-      session('2026-12-28T00:00:00.000Z'),
-      {
-        v: 1,
-        ts: '2026-12-28T00:00:01.000Z',
-        type: 'tools_list',
-        server: 'mock',
-        tools: [tool('echo', 20), tool('verbose_unused', 2100), tool('quiet_unused', 40)],
-      },
-      call('2026-12-28T00:00:02.000Z', 'echo', 'allow', 'forwarded', 10),
-      call('2026-12-28T00:00:03.000Z', 'echo', 'allow', 'forwarded', 20),
-      call('2026-12-28T00:00:04.000Z', 'echo', 'allow', 'forwarded', 30),
-      call('2026-12-28T00:00:05.000Z', 'echo', 'allow', 'forwarded', 40),
-      call('2026-12-28T00:00:06.000Z', 'echo', 'allow', 'forwarded', 100),
-      call('2026-12-28T00:00:07.000Z', 'danger', 'deny', 'blocked'),
-      {
-        ...call('2026-12-28T00:00:08.000Z', 'leak', 'allow', 'forwarded', 15),
-        redacted: true,
-        suspectedLeaks: [{ type: 'github_token', location: 'result', count: 1 }],
-      },
-      call('2026-12-28T00:00:09.000Z', 'ship_it', 'confirm', 'blocked'),
-    ];
-    const report = buildReport({
-      ledgerPath: '/tmp/ledger.jsonl',
-      records,
-      skippedLines: 2,
-      since: null,
-      sinceLabel: null,
-      server: null,
-    });
-    assert.equal(report.calls.total, 8);
-    assert.equal(report.calls.allow, 6);
-    assert.equal(report.calls.deny, 1);
-    assert.equal(report.calls.confirm, 1);
-    assert.equal(report.calls.forwarded, 6);
-    assert.equal(report.calls.blocked, 2);
-    assert.equal(report.secretLeakAlerts, 1);
-    assert.equal(report.proxySessions, 1);
-    assert.equal(report.topByCount[0]?.tool, 'echo');
-    assert.equal(report.topByCount[0]?.calls, 5);
-    assert.equal(report.topByCount[0]?.avgMs, average([10, 20, 30, 40, 100]));
-    assert.equal(report.topByCount[0]?.p95Ms, percentile([10, 20, 30, 40, 100], 95));
-    assert.equal(report.topByCount[0]?.p95Ms, 100);
-    assert.equal(report.topByCount[0]?.avgMs, 40);
-    const verbose = report.budget[0]?.tools.find((entry) => entry.name === 'verbose_unused');
-    const quiet = report.budget[0]?.tools.find((entry) => entry.name === 'quiet_unused');
-    const echo = report.budget[0]?.tools.find((entry) => entry.name === 'echo');
-    assert.equal(verbose?.verbose, true);
-    assert.equal(verbose?.unused, true);
-    assert.equal(quiet?.verbose, false);
-    assert.equal(quiet?.unused, true);
-    assert.equal(echo?.unused, false);
-    assert.equal(
-      report.flagged.some(
-        (entry) => entry.tool === 'verbose_unused' && entry.verbose && entry.unused,
-      ),
-      true,
-    );
-
-    const text = renderText(report);
-    assert.match(text, /MCP context budget/);
-    assert.match(text, /effects: allow 6, deny 1, confirm 1/);
-    assert.match(text, /verbose_unused/);
-    assert.match(text, /github_token x1/);
-    assert.match(text, /skipped ledger lines: 2/);
-    const json = JSON.parse(renderJson(report)) as { calls: { total: number } };
-    assert.equal(json.calls.total, 8);
-  });
-
-  it('applies --since to calls and still uses the latest schema snapshot', () => {
-    const now = Date.parse('2026-12-28T00:00:00.000Z');
-    assert.equal(parseSince('7d', now).toISOString(), '2026-12-21T00:00:00.000Z');
-    assert.equal(parseSince('24h', now).toISOString(), '2026-12-27T00:00:00.000Z');
-    assert.equal(parseSince('30m', now).toISOString(), '2026-12-27T23:30:00.000Z');
-    assert.equal(parseSince('2w', now).toISOString(), '2026-12-14T00:00:00.000Z');
-    assert.equal(parseSince('2026-12-01').toISOString(), '2026-12-01T00:00:00.000Z');
-    assert.throws(() => parseSince('yesterday'), /Invalid --since/);
-
-    const report = buildReport({
-      ledgerPath: '/tmp/ledger.jsonl',
-      records: [
-        {
-          v: 1,
-          ts: '2020-01-01T00:00:00.000Z',
-          type: 'tools_list',
-          server: 'mock',
-          tools: [tool('echo', 20)],
-        },
-        call('2020-01-02T00:00:00.000Z', 'echo', 'allow', 'forwarded', 5),
-        call('2026-12-28T00:00:00.000Z', 'echo', 'allow', 'forwarded', 8),
-      ],
-      skippedLines: 0,
-      since: parseSince('1d', now),
-      sinceLabel: '1d',
-      server: 'mock',
-    });
-    assert.equal(report.calls.total, 1);
-    assert.equal(report.budget[0]?.tools[0]?.name, 'echo');
-    assert.equal(report.budget[0]?.tools[0]?.calls, 1);
-    assert.equal(report.budget[0]?.tools[0]?.unused, false);
-    const text = renderText(report);
-    assert.match(text, /window: 1d/);
-    assert.match(text, /server: mock/);
-  });
-});
-
-function tool(name: string, estimatedTokens: number) {
-  return {
-    name,
-    descriptionBytes: estimatedTokens,
-    schemaBytes: 0,
-    definitionBytes: estimatedTokens * 4,
-    estimatedTokens,
-  };
-}
-
-function session(ts: string): LedgerRecord {
-  return { v: 1, ts, type: 'session', event: 'start', server: 'mock' };
-}
-
-function call(
-  ts: string,
-  toolName: string,
-  effect: 'allow' | 'deny' | 'confirm',
-  outcome: 'forwarded' | 'blocked',
-  latencyMs?: number,
-): ToolCallRecord {
+function call(partial: Partial<ToolCallRecord> & Pick<ToolCallRecord, "tool" | "ts">): ToolCallRecord {
   return {
     v: 1,
-    ts,
-    type: 'tool_call',
-    server: 'mock',
-    tool: toolName,
-    effect,
-    outcome,
-    via: 'rule',
-    ...(latencyMs !== undefined ? { latencyMs } : {}),
-    argsBytes: 2,
-    argumentKeys: [],
-    suspectedLeaks: [],
-    redacted: false,
+    type: "tool_call",
+    sessionId: "s1",
+    server: "fs",
+    decision: "allow",
+    durationMs: 10,
+    argBytes: 8,
+    resultBytes: 8,
+    isError: false,
+    secretFindings: [],
+    ...partial,
   };
 }
+
+test("percentile uses nearest rank", () => {
+  assert.equal(percentile([], 50), null);
+  assert.equal(percentile([10, 20, 30, 40, 50, 60, 70, 80, 90, 100], 50), 50);
+  assert.equal(percentile([10, 20, 30, 40, 50, 60, 70, 80, 90, 100], 95), 100);
+  assert.equal(percentile([5, 15], 50), 5);
+  assert.equal(percentile([5, 15], 95), 15);
+});
+
+test("report aggregates calls, secrets, unused tools, and bloated schemas", () => {
+  const catalog: ToolsCatalogRecord = {
+    v: 1,
+    type: "tools_catalog",
+    ts: "2026-12-28T10:00:00.000Z",
+    sessionId: "s1",
+    server: "fs",
+    tools: [
+      { name: "read_file", bytes: 40, chars: 40, estTokens: 10 },
+      { name: "unused_tool", bytes: 80, chars: 80, estTokens: 20 },
+      { name: "bloated_tool", bytes: 2400, chars: 2400, estTokens: 600 },
+    ],
+    duplicates: [{ kind: "description", value: "same", tools: ["read_file", "unused_tool"] }],
+    totalEstTokens: 630,
+    totalBytes: 2520,
+  };
+  const records: LedgerRecord[] = [
+    {
+      v: 1,
+      type: "session_start",
+      ts: "2026-12-28T09:00:00.000Z",
+      sessionId: "s1",
+      server: "fs",
+      command: "node",
+      redactSecrets: false,
+    },
+    catalog,
+    call({ tool: "read_file", ts: "2026-12-28T10:00:01.000Z", durationMs: 10 }),
+    call({ tool: "read_file", ts: "2026-12-28T10:00:02.000Z", durationMs: 30 }),
+    call({
+      tool: "read_file",
+      ts: "2026-12-28T10:00:03.000Z",
+      durationMs: 50,
+      isError: true,
+    }),
+    call({
+      tool: "delete_file",
+      ts: "2026-12-28T10:00:04.000Z",
+      decision: "deny",
+      matchedRule: "no-delete",
+      durationMs: 1,
+      isError: true,
+    }),
+    call({
+      tool: "read_file",
+      ts: "2026-12-28T10:00:05.000Z",
+      decision: "warn",
+      durationMs: 20,
+      secretFindings: [{ ruleId: "github_token", direction: "result", preview: "ghp_****9f2a", redacted: true }],
+    }),
+    call({ tool: "old", ts: "2026-12-27T10:00:00.000Z", server: "fs" }),
+  ];
+
+  const now = Date.parse("2026-12-28T12:00:00.000Z");
+  const report = buildReport(records, { since: "24h", now });
+  assert.equal(report.summary.sessions, 1);
+  assert.equal(report.summary.total, 5);
+  assert.equal(report.summary.allowed, 3);
+  assert.equal(report.summary.denied, 1);
+  assert.equal(report.summary.warned, 1);
+  assert.equal(report.summary.errors, 1);
+  assert.equal(report.summary.latencyMs.p50, 20);
+  assert.equal(report.summary.latencyMs.p95, 50);
+  assert.equal(report.summary.topTools[0]?.tool, "read_file");
+  assert.equal(report.summary.topTools[0]?.count, 4);
+  assert.equal(report.secrets.length, 1);
+  assert.equal(report.secrets[0]?.preview, "ghp_****9f2a");
+  assert.equal(report.secrets[0]?.redacted, true);
+
+  const context = report.context[0];
+  assert.equal(context?.toolCount, 3);
+  assert.equal(context?.schemaTokensPerTurn, 630);
+  assert.deepEqual(
+    context?.bloated.map((tool) => tool.name),
+    ["bloated_tool"],
+  );
+  assert.deepEqual(
+    context?.unused.map((tool) => tool.name),
+    ["bloated_tool", "unused_tool"],
+  );
+  assert.equal(context?.reclaimableTokens, 620);
+  assert.equal(context?.duplicates.length, 1);
+
+  const text = formatReport(report, "/tmp/ledger.jsonl");
+  assert.match(text, /Call Summary/);
+  assert.match(text, /Secret Leak Findings/);
+  assert.match(text, /Context Budget/);
+  assert.match(text, /bloated_tool/);
+  assert.match(text, /unused_tool/);
+  assert.match(text, /ghp_\*\*\*\*9f2a/);
+  assert.match(text, /p50/);
+  assert.match(text, /p95/);
+  assert.match(text, /reclaim 620 tok\/turn/);
+});
+
+test("latest catalog per server wins and server filter applies", () => {
+  const older: ToolsCatalogRecord = {
+    v: 1,
+    type: "tools_catalog",
+    ts: "2026-12-28T09:00:00.000Z",
+    sessionId: "s1",
+    server: "fs",
+    tools: [{ name: "old_tool", bytes: 10, chars: 10, estTokens: 3 }],
+    duplicates: [],
+    totalEstTokens: 3,
+    totalBytes: 10,
+  };
+  const newer: ToolsCatalogRecord = {
+    ...older,
+    ts: "2026-12-28T11:00:00.000Z",
+    tools: [{ name: "new_tool", bytes: 12, chars: 12, estTokens: 3 }],
+  };
+  const other: ToolsCatalogRecord = {
+    ...older,
+    server: "git",
+    tools: [{ name: "git_status", bytes: 12, chars: 12, estTokens: 3 }],
+  };
+  const report = buildReport([older, newer, other], { server: "fs" });
+  assert.equal(report.context.length, 1);
+  assert.equal(report.context[0]?.unused[0]?.name, "new_tool");
+});

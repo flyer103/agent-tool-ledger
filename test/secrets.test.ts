@@ -1,82 +1,114 @@
-import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
-import { safeArgumentKeys, scanString, scanValue } from '../src/domain/secrets.js';
+import assert from "node:assert/strict";
+import { test } from "node:test";
 
-const AWS_KEY = 'AKIAIOSFODNN7EXAMPLE';
-const AWS_TEMP = 'ASIAIOSFODNN7EXAMPLE';
-const GITHUB = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
-const GITHUB_PAT = `github_pat_${'a'.repeat(22)}`;
-const OPENAI = 'sk-proj-abcdefghijklmnopqrstuvwxyz123456';
-const ANTHROPIC = 'sk-ant-abcdefghijklmnopqrstuvwxyz';
-const XAI = 'xai-abcdefghijklmnopqrstuvwxyz123456';
-const JWT =
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
-const AWS_SECRET = 'abcdefghijklmnopqrstuvwxyz0123456789ABCD';
-const PEM = '-----BEGIN PRIVATE KEY-----\nMIIEsecret\n-----END PRIVATE KEY-----';
+import { detectSecrets, inspectValue, redactText, redactValue } from "../src/secrets.js";
 
-describe('secret detection and redaction', () => {
-  it('classifies common credential patterns', () => {
-    const samples: Array<{ text: string; type: string }> = [
-      { text: `key ${AWS_KEY}`, type: 'aws_access_key_id' },
-      { text: `tmp ${AWS_TEMP}`, type: 'aws_access_key_id' },
-      { text: `gh ${GITHUB}`, type: 'github_token' },
-      { text: GITHUB_PAT, type: 'github_token' },
-      { text: OPENAI, type: 'openai_api_key' },
-      { text: ANTHROPIC, type: 'anthropic_api_key' },
-      { text: XAI, type: 'xai_api_key' },
-      { text: `Authorization: Bearer abcdefghijklmnop`, type: 'bearer_token' },
-      { text: JWT, type: 'jwt' },
-      { text: `aws_secret_access_key=${AWS_SECRET}`, type: 'aws_secret_access_key' },
-      { text: 'api_key=correcthorsebatterystaple', type: 'generic_secret' },
-      { text: PEM, type: 'private_key' },
-    ];
-    for (const sample of samples) {
-      const scanned = scanString(sample.text, true);
-      assert.equal(
-        scanned.findings.some((finding) => finding.type === sample.type),
-        true,
-        sample.type,
-      );
-      assert.equal(scanned.text.includes(sample.text), false);
-      assert.match(scanned.text, new RegExp(`\\[REDACTED:${sample.type}\\]`));
-      assert.equal(scanString(scanned.text, false).findings.length, 0);
-    }
+// Assemble credential-shaped fixtures at runtime so the repository never stores a contiguous secret.
+const GITHUB = `ghp_${"a".repeat(32)}9f2a`;
+const AWS = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
+const OPENAI = `sk-proj-${"b".repeat(12)}9${"c".repeat(20)}`;
+const ANTHROPIC = `sk-ant-api03-${"d".repeat(12)}8${"e".repeat(24)}`;
+const SLACK = ["xoxb", "123456789012", "123456789012", "abcdefghijklmnopqrstuvwx"].join("-");
+const STRIPE = `sk_live_${"f".repeat(24)}`;
+const STRIPE_RK = `rk_live_${"g".repeat(24)}`;
+const PEM = [
+  ["-----BEGIN", "PRIVATE KEY-----"].join(" "),
+  "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7",
+  ["-----END", "PRIVATE KEY-----"].join(" "),
+].join("\n");
+const JWT = [
+  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+  "eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4ifQ",
+  "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+].join(".");
+const BEARER = ["Bearer", "abcdefghijklmnopqrstuvwx1234"].join(" ");
+const ASSIGNED = ["api_key=", '"', "zk9f2aQQlmno7788pqrst", '"'].join("");
+
+function ids(text: string): string[] {
+  return detectSecrets(text).map((hit) => hit.ruleId);
+}
+
+test("detects common credential formats and masks previews", () => {
+  assert.deepEqual(ids(GITHUB), ["github_token"]);
+  assert.equal(detectSecrets(GITHUB)[0]?.preview, "ghp_****9f2a");
+
+  assert.deepEqual(ids(AWS), ["aws_access_key_id"]);
+  assert.equal(detectSecrets(AWS)[0]?.preview, "AKIA****MPLE");
+
+  assert.deepEqual(ids(OPENAI), ["openai_api_key"]);
+  assert.ok(detectSecrets(OPENAI)[0]?.preview.startsWith("sk-proj-****"));
+
+  assert.deepEqual(ids(ANTHROPIC), ["anthropic_api_key"]);
+  assert.ok(detectSecrets(ANTHROPIC)[0]?.preview.startsWith("sk-ant-****"));
+
+  assert.deepEqual(ids(SLACK), ["slack_token"]);
+  assert.deepEqual(ids(STRIPE), ["stripe_secret_key"]);
+  assert.deepEqual(ids(STRIPE_RK), ["stripe_secret_key"]);
+  assert.deepEqual(ids(PEM), ["pem_private_key"]);
+  assert.equal(detectSecrets(PEM)[0]?.preview, `${["-----BEGIN", "PRIVATE KEY-----"].join(" ")}…`);
+  assert.deepEqual(ids(JWT), ["jwt"]);
+  assert.deepEqual(ids(BEARER), ["bearer_token"]);
+  assert.deepEqual(ids(ASSIGNED), ["assigned_secret"]);
+  assert.equal(detectSecrets(ASSIGNED)[0]?.secret, "zk9f2aQQlmno7788pqrst");
+});
+
+test("github pat, gho, and ghs tokens are detected", () => {
+  const pat = `github_pat_${"A".repeat(22)}_${"B".repeat(20)}`;
+  const gho = `gho_${"c".repeat(36)}`;
+  const ghs = `ghs_${"d".repeat(36)}`;
+  assert.deepEqual(ids(pat), ["github_token"]);
+  assert.ok(detectSecrets(pat)[0]?.preview.startsWith("github_pat_****"));
+  assert.deepEqual(ids(gho), ["github_token"]);
+  assert.deepEqual(ids(ghs), ["github_token"]);
+});
+
+test("low false positives on ordinary text and placeholders", () => {
+  const benign = [
+    "The AWS docs mention the AKIA prefix but this sentence has no key.",
+    "export const prefix = 'ghp_'",
+    "sk-ant is only a prefix",
+    "sk-test",
+    "sk-this-is-a-long-phrase-without-a-token",
+    "api_key=example",
+    "api_key=your_api_key_here",
+    "api_key=changeme",
+    "password=hunter2",
+    "xox is not a token",
+    ["-----BEGIN", "PUBLIC KEY-----"].join(" "),
+    "the description of a normal tool that reads files from disk",
+    "AKIA1234",
+    "sk_live_short",
+    "Bearer token",
+    "ghp_too_short",
+  ];
+  for (const text of benign) {
+    assert.deepEqual(ids(text), [], text);
+  }
+});
+
+test("redaction replaces secrets and masked previews are not themselves secrets", () => {
+  const redacted = redactText(`token=${GITHUB} and ${AWS}`);
+  assert.equal(redacted.changed, true);
+  assert.equal(redacted.text.includes(GITHUB), false);
+  assert.equal(redacted.text.includes(AWS), false);
+  assert.match(redacted.text, /\[REDACTED:github_token\]/);
+  assert.match(redacted.text, /\[REDACTED:aws_access_key_id\]/);
+  for (const hit of detectSecrets(GITHUB)) {
+    assert.deepEqual(detectSecrets(hit.preview), []);
+  }
+  assert.deepEqual(detectSecrets(`${["-----BEGIN", "PRIVATE KEY-----"].join(" ")}…`), []);
+});
+
+test("inspectValue walks nested tool arguments and results", () => {
+  const findings = inspectValue({
+    content: [{ type: "text", text: `leaked ${GITHUB}` }],
+    nested: { key: AWS },
   });
-
-  it('counts repeated secrets and ignores ordinary prose', () => {
-    const scanned = scanString(`${AWS_KEY} and ${AWS_KEY}`, false);
-    assert.equal(
-      scanned.findings.find((finding) => finding.type === 'aws_access_key_id')?.count,
-      2,
-    );
-    assert.equal(scanned.changed, false);
-    assert.equal(scanned.text, `${AWS_KEY} and ${AWS_KEY}`);
-    assert.deepEqual(scanString('the token is not a secret', false).findings, []);
-    assert.deepEqual(scanString('token=short', false).findings, []);
-    assert.deepEqual(scanString('enter your password to continue', false).findings, []);
-  });
-
-  it('prefers the anthropic prefix over the openai prefix and counts one private key', () => {
-    const anthropic = scanString(ANTHROPIC, true);
-    assert.deepEqual(
-      anthropic.findings.map((finding) => finding.type),
-      ['anthropic_api_key'],
-    );
-    const pem = scanString(PEM, true);
-    assert.equal(pem.findings.length, 1);
-    assert.equal(pem.findings[0]?.count, 1);
-    assert.equal(
-      scanString('-----BEGIN RSA PRIVATE KEY-----', false).findings[0]?.type,
-      'private_key',
-    );
-  });
-
-  it('redacts nested values and secret-looking argument keys', () => {
-    const scanned = scanValue({ outer: { note: `see ${GITHUB}` } }, true);
-    assert.equal(JSON.stringify(scanned.value).includes(GITHUB), false);
-    assert.equal(scanned.findings.find((finding) => finding.type === 'github_token')?.count, 1);
-    const keys = safeArgumentKeys({ [AWS_KEY]: 'value', path: '/tmp' });
-    assert.deepEqual(keys, ['[REDACTED:aws_access_key_id]', 'path']);
-    assert.equal(JSON.stringify(keys).includes(AWS_KEY), false);
-  });
+  assert.deepEqual(
+    findings.map((finding) => finding.ruleId).sort(),
+    ["aws_access_key_id", "github_token"],
+  );
+  const redacted = redactValue({ text: `leaked ${GITHUB}` });
+  assert.equal(redacted.changed, true);
+  assert.equal(JSON.stringify(redacted.value).includes(GITHUB), false);
 });

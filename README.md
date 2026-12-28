@@ -1,83 +1,92 @@
 # agent-tool-ledger
 
-[![CI](https://github.com/flyer103/agent-tool-ledger/actions/workflows/ci.yml/badge.svg)](https://github.com/flyer103/agent-tool-ledger/actions/workflows/ci.yml)
+Local stdio MCP proxy that audits every tool call, enforces a JSON policy, flags leaked secrets, and shows which tool schemas are wasting context.
 
-Audit every MCP tool call, block the dangerous ones, and catch secret leaks. A local stdio proxy with no extra infrastructure.
+```
+agent-tool-ledger 0.1.0
 
-```text
-$ agent-tool-ledger proxy --name demo --policy ./agent-tool-ledger.yaml --redact-secrets -- node test/fixtures/mock-mcp-server.mjs
+window:   all time
+server:   all
+sessions: 2
+ledger:   ~/.agent-tool-ledger/ledger.jsonl
 
-[agent-tool-ledger] proxy server=demo command=node ledger=~/.agent-tool-ledger/ledger.jsonl policy=./agent-tool-ledger.yaml redact=true
-[agent-tool-ledger] deny server=demo tool=danger outcome=blocked rule=deny-danger leaks=none
-[agent-tool-ledger] confirm server=demo tool=ship_it outcome=blocked rule=confirm-ship leaks=none
-[agent-tool-ledger] tools/list server=demo tools=6 schemaTokens=1166
-[agent-tool-ledger] allow server=demo tool=echo outcome=forwarded rule=- latencyMs=2 leaks=none redacted=false
-[agent-tool-ledger] allow server=demo tool=leak outcome=forwarded rule=- latencyMs=8 leaks=anthropic_api_key,aws_access_key_id,aws_secret_access_key,bearer_token,generic_secret,github_token,jwt,openai_api_key,private_key,xai_api_key redacted=true
+Call Summary
+  calls     8
+  allowed   5
+  denied    2
+  warned    1
+  errors    1
+  latency   p50 0ms   p95 1ms
+
+  top tools
+  tool                         calls     p50  err deny
+  mock/dangerous_tool              2     n/a    0    2
+  mock/secret_tool                 2     1ms    0    0
+  mock/used_tool                   2     0ms    0    0
+  mock/error_tool                  1     1ms    1    0
+  mock/warn_tool                   1     0ms    0    0
+
+Secret Leak Findings
+  direction rule                 preview                tool
+  arg       aws_access_key_id    AKIA****MPLE           mock/used_tool
+  result    github_token         ghp_****9f2a           mock/secret_tool
+  arg       aws_access_key_id    AKIA****MPLE           mock/used_tool
+  result    github_token         ghp_****9f2a           mock/secret_tool redacted
+
+Context Budget
+  mock  9 tools  762 tok/turn  reclaim 644 tok/turn
+    bloated
+      bloated_tool                    568 tok
+    unused
+      bloated_tool                    568 tok
+      dup_a                            26 tok
+      dup_b                            26 tok
+      unused_tool                      24 tok
+    duplicates
+      description duplicate description for budget tests  →  dup_a, dup_b
 ```
 
-```text
-$ agent-tool-ledger report --since 7d
+That report is the output of `agent-tool-ledger report` after the end-to-end mock session in `test/e2e.test.ts`. Latency is near zero because the upstream server is a local subprocess.
 
-agent-tool-ledger report
-ledger: ~/.agent-tool-ledger/ledger.jsonl
-window: 7d (since 2026-12-21T15:46:14.797Z)
-server: all
-
-calls: 4
-effects: allow 2, deny 1, confirm 1
-outcomes: forwarded 2, blocked 2
-confirmations: approved 0, blocked 1
-secret leak alerts: 1
-proxy sessions: 1
-
-top tools by calls
-  tool                    calls    avg ms    p95 ms
-  demo/leak                   1         8         8
-  demo/echo                   1         2         2
-  demo/danger                 1         -         -
-  demo/ship_it                1         -         -
-
-top tools by avg latency
-  forwarded calls only
-  tool                    calls    avg ms    p95 ms
-  demo/leak                   1         8         8
-  demo/echo                   1         2         2
-
-secret leak alerts
-  2026-12-28T15:46:14.446Z  demo/leak  result: anthropic_api_key x1, aws_access_key_id x1, github_token x1, openai_api_key x1, private_key x1, ...  redacted
-
-MCP context budget
-  tokens ≈ ceil(utf-8 bytes of each tool definition / 4)
-  verbose ≥ 800 tokens
-  schemas: latest tools/list per server (not limited by --since)
-  demo  tools 6  tokens 1,166  verbose 1  unused 2
-
-flagged
-  demo/verbose_unused  1,029 tok  verbose, unused
-  demo/quiet_unused  26 tok  unused
+```bash
+npx -y agent-tool-ledger wrap -- npx -y @modelcontextprotocol/server-filesystem /path/to/allowed
 ```
 
-Those numbers are from a real run against `test/fixtures/mock-mcp-server.mjs`. Latency varies. The leak line above is shortened; the tool prints every type it found. Diagnostics go to stderr. Stdout stays MCP JSON-RPC only.
+Point your MCP client at `agent-tool-ledger wrap` and leave the upstream server command after `--`. The proxy speaks newline-delimited JSON-RPC 2.0 on stdio, so protocol versions, notifications, and custom fields pass through. Stdout is reserved for MCP frames. Diagnostics go to stderr and the ledger.
+
+## Install
+
+Requires Node.js 20 or newer. There are no runtime dependencies.
+
+```bash
+npm install -g agent-tool-ledger
+agent-tool-ledger --version
+```
+
+Or run it without a global install:
+
+```bash
+npx -y agent-tool-ledger --help
+```
 
 ## Quickstart
 
 ```bash
-npx -y agent-tool-ledger init && npx -y agent-tool-ledger proxy --name filesystem --policy ./agent-tool-ledger.yaml --redact-secrets -- npx -y @modelcontextprotocol/server-filesystem .
+agent-tool-ledger init
+agent-tool-ledger wrap --name filesystem --policy ./agent-tool-ledger.policy.json -- npx -y @modelcontextprotocol/server-filesystem "$PWD"
+agent-tool-ledger report --since 24h
+agent-tool-ledger report --json
 ```
 
-From a checkout of this repo, before the package is on npm:
+Default ledger path: `~/.agent-tool-ledger/ledger.jsonl`. Override with `--ledger` or `AGENT_TOOL_LEDGER_PATH`.
 
-```bash
-npm ci && npm run build && node dist/cli.js init
-```
+## MCP client config
 
-Then use `node dist/cli.js` wherever the snippets say `npx -y agent-tool-ledger`.
+Replace the upstream command with a `wrap` invocation. Keep `--name` stable so reports group calls by server.
 
-## Client config
+### Claude Code
 
-Put the proxy in front of the server command. The proxy's stdout is the MCP stream.
-
-Claude Code (`.mcp.json`):
+`~/.claude.json` or the project `.mcp.json`:
 
 ```json
 {
@@ -87,24 +96,25 @@ Claude Code (`.mcp.json`):
       "args": [
         "-y",
         "agent-tool-ledger",
-        "proxy",
+        "wrap",
         "--name",
         "filesystem",
         "--policy",
-        "./agent-tool-ledger.yaml",
-        "--redact-secrets",
+        "./agent-tool-ledger.policy.json",
         "--",
         "npx",
         "-y",
         "@modelcontextprotocol/server-filesystem",
-        "."
+        "/Users/me/projects"
       ]
     }
   }
 }
 ```
 
-Cursor (`.cursor/mcp.json`):
+### Cursor
+
+`.cursor/mcp.json`:
 
 ```json
 {
@@ -114,104 +124,104 @@ Cursor (`.cursor/mcp.json`):
       "args": [
         "-y",
         "agent-tool-ledger",
-        "proxy",
+        "wrap",
         "--name",
         "filesystem",
         "--policy",
-        "./agent-tool-ledger.yaml",
+        "./agent-tool-ledger.policy.json",
         "--redact-secrets",
         "--",
         "npx",
         "-y",
         "@modelcontextprotocol/server-filesystem",
-        "${workspaceFolder}"
+        "/Users/me/projects"
       ]
     }
   }
 }
 ```
 
-Codex (`~/.codex/config.toml`):
+### Codex
+
+`~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.filesystem]
 command = "npx"
-args = ["-y", "agent-tool-ledger", "proxy", "--name", "filesystem", "--policy", "./agent-tool-ledger.yaml", "--redact-secrets", "--", "npx", "-y", "@modelcontextprotocol/server-filesystem", "."]
+args = ["-y", "agent-tool-ledger", "wrap", "--name", "filesystem", "--policy", "./agent-tool-ledger.policy.json", "--", "npx", "-y", "@modelcontextprotocol/server-filesystem", "/Users/me/projects"]
 ```
+
+## Commands
+
+```text
+agent-tool-ledger wrap [--name <server>] [--policy <path>] [--ledger <path>] [--redact-secrets] -- <cmd> [args...]
+agent-tool-ledger report [--ledger <path>] [--since <duration>] [--server <name>] [--json]
+agent-tool-ledger init [--out <path>] [--force]
+```
+
+`--since` accepts `30m`, `24h`, `7d`, and `1w`.
 
 ## Policy
 
-`agent-tool-ledger init` writes `agent-tool-ledger.yaml`. The default effect is `allow`. The first matching rule wins, so put narrow `deny` rules above broad `allow` rules.
+`agent-tool-ledger init` writes `agent-tool-ledger.policy.json`. Omit `--policy` and `AGENT_TOOL_LEDGER_POLICY` to allow every call.
 
-```yaml
-version: 1
-default: allow
-rules:
-  - id: deny-danger
-    effect: deny
-    tool: danger
-    reason: dangerous tool
-  - id: confirm-ship
-    effect: confirm
-    tool: ship_it
-    reason: needs a human
+```json
+{
+  "defaultAction": "allow",
+  "rules": [
+    {
+      "id": "deny-force-delete",
+      "server": "filesystem",
+      "tool": "*delete*",
+      "argPatterns": ["\"force\"\\s*:\\s*true"],
+      "action": "deny",
+      "reason": "Forced delete"
+    },
+    {
+      "id": "warn-env",
+      "tool": "*env*",
+      "action": "warn",
+      "reason": "Environment or secret-bearing tool"
+    }
+  ]
+}
 ```
 
-Tool and server patterns are exact (`read_file`), glob (`write_*`, `*`), or `regex:^get_`. Globs match the whole string. `regex:` is an unanchored search. Argument matchers (`regex`, `contains`, `equals`, `glob`) are AND-ed and read dot paths such as `options.flag`. Restart the proxy after editing the file. v0.1 does not hot-reload.
+Rules are evaluated in order. The first match wins. `server` and `tool` are exact strings or globs (`fs_*`, `*_delete`). `argPatterns` are regular expressions matched against the serialized tool arguments; any one pattern is enough. Actions are `allow`, `deny`, and `warn`.
 
-A `deny` rule is not forwarded. The client receives an MCP tool error (`isError: true`) that names the rule. Approvals cannot override it.
+On `deny`, the request is not forwarded. The client receives a JSON-RPC result with `isError: true` and a message of the form `Blocked by agent-tool-ledger policy (<rule>): <reason>`.
 
-## Confirmation
+## What gets recorded
 
-Stdin is the MCP transport, so the proxy never prompts there. With the default `--confirm-tty false`, a `confirm` rule denies the call and the tool error tells you how to allow it:
+Each ledger line is a versioned JSON object: `session_start`, `tools_catalog`, `tool_call`, or `session_end`.
 
-- `--approve server/tool` for this process (repeatable)
-- `AGENT_TOOL_LEDGER_APPROVE=server/tool,server/tool`
-- an `approvals:` entry in the policy file (exact server and tool, optional `expires`)
+A `tool_call` stores the timestamp, session, server, tool, decision, optional matched rule, duration, argument and result sizes, error flag, and secret findings. Findings keep a rule id, direction (`arg` or `result`), and a masked preview such as `ghp_****9f2a`. Raw secrets and raw arguments are not written.
 
-`--confirm-tty true` asks on `/dev/tty` and denies on timeout, `no`, or a missing terminal. That is opt-in so a client subprocess cannot take a keystroke from your shell. Approvals satisfy `confirm` only.
+`--redact-secrets` replaces matched secrets in inbound `tools/call` results with `[REDACTED:<ruleId>]` before the client sees them, and marks those findings as redacted.
 
-## Secrets
+On each completed `tools/list`, the ledger stores a catalog snapshot: tool name, serialized byte and character size, estimated tokens (`ceil(chars / 4)`), and duplicate names or descriptions. `report` treats a tool as bloated above 500 estimated tokens, and as unused when the latest catalog declares it and the selected window contains no calls. Reclaimable tokens are the unused schemas that would otherwise be sent every turn.
 
-Responses, and tool arguments by default, are scanned for AWS keys, GitHub tokens, OpenAI, Anthropic, and xAI API keys, PEM private keys, Bearer tokens, JWTs, and generic `key=value` assignments. The ledger stores the type, location (`arguments` or `result`), and count. It does not store the secret, the arguments, or the result text. `--redact-secrets` replaces matches in the result sent back to the client with `[REDACTED:<type>]`. Argument values are still forwarded to the upstream server so the tool can run. Server stderr is passed through and is not scanned.
+## What it doesn't do
 
-## Report and context budget
+- It is not an LLM gateway. Model traffic never passes through it.
+- It is not a sandbox. The upstream server still runs with your user permissions. Policy can refuse a call; it cannot contain the process.
+- It does not phone home. There is no cloud telemetry.
+- It does not store raw tool arguments or raw secrets.
+- It does not rewrite the MCP handshake or hide protocol fields.
 
-```bash
-agent-tool-ledger report --since 7d --server filesystem --format text
-```
+## Hosted / Team
 
-`--since` accepts `30m`, `24h`, `7d`, `2w`, or an ISO date. `--format json` prints the same summary for scripts. Call counts honor `--since`. Schema snapshots use the latest `tools/list` for each server even when that list is older than the window, so a long-lived server still shows a budget.
-
-Estimated tokens are `ceil(UTF-8 bytes of the tool definition / 4)`. This is a budget proxy, not a model tokenizer. A tool at or above 800 tokens is flagged verbose. A tool with no calls in the window is flagged unused.
+The core stays MIT-licensed and self-hosted. A future team or hosted offering, if it exists, would focus on shared policy, long-term retention, and compliance export. Local audit, policy, secret detection, and context-budget reports remain in this repository.
 
 ## Development
 
-Requires Node.js 20+.
-
 ```bash
 npm ci
+npm run typecheck
+npm run build
 npm test
 ```
 
-`npm test` builds `dist/`, then runs unit tests and an end-to-end proxy against the mock stdio server. CI runs build, typecheck, lint, and tests on Node 20 and 22.
-
-## Scope / What v0.1 does not do
-
-- HTTP, SSE, or streamable-HTTP MCP transports. Stdio only.
-- A hosted multi-user service, accounts, or a team dashboard.
-- Semantic or model-based judgment of arguments. Rules are declarative.
-- A guarantee that every secret is caught. The scanner is a pattern list, not a DLP product.
-- Schema editing or context compression. The budget report only measures and flags.
-- A confirmation prompt inside the MCP client's own UI.
-- Scrubbing the upstream server's stderr.
-- Hot-reload of the policy file.
-- Replacing authorization that the upstream server should enforce itself.
-
-## Hosted / Team Audit
-
-v0.1 is local and single-user. The ledger stays on the machine that runs the proxy, and the process does not phone home. A shared ledger, a review queue for `confirm`, and team-wide leak alerts would be a separate hosted surface. This repository does not include that service.
-
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE). The day-0 bet and the kill criteria are in [HYPOTHESIS.md](HYPOTHESIS.md).
+MIT. Copyright 2026 flyer103.

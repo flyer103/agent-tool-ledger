@@ -1,0 +1,82 @@
+export type Decision = "allow" | "deny" | "warn";
+
+export type SecretDirection = "arg" | "result";
+
+export interface SecretFinding {
+  ruleId: string;
+  direction: SecretDirection;
+  preview: string;
+  redacted?: boolean;
+}
+
+export interface CatalogTool {
+  name: string;
+  bytes: number;
+  chars: number;
+  estTokens: number;
+}
+
+export interface DuplicateGroup {
+  kind: "name" | "description";
+  value: string;
+  tools: string[];
+}
+
+export interface SessionStartRecord {
+  v: 1;
+  type: "session_start";
+  ts: string;
+  sessionId: string;
+  server: string;
+  command: string;
+  redactSecrets: boolean;
+  policy?: string;
+}
+
+export interface ToolsCatalogRecord {
+  v: 1;
+  type: "tools_catalog";
+  ts: string;
+  sessionId: string;
+  server: string;
+  tools: CatalogTool[];
+  duplicates: DuplicateGroup[];
+  totalEstTokens: number;
+  totalBytes: number;
+}
+
+export interface ToolCallRecord {
+  v: 1;
+  type: "tool_call";
+  ts: string;
+  sessionId: string;
+  server: string;
+  tool: string;
+  decision: Decision;
+  matchedRule?: string;
+  durationMs: number;
+  argBytes: number;
+  resultBytes: number;
+  isError: boolean;
+  secretFindings: SecretFinding[];
+}
+
+export interface SessionEndRecord {
+  v: 1;
+  type: "session_end";
+  ts: string;
+  sessionId: string;
+  server: string;
+  exitCode: number | null;
+  signal?: string;
+}
+
+export type LedgerRecord =
+  | SessionStartRecord
+  | ToolsCatalogRecord
+  | ToolCallRecord
+  | SessionEndRecord;
+
+export interface LedgerWriter {
+  append(record: LedgerRecord): Promise<void>;
+}
