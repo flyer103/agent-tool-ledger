@@ -6,5 +6,7 @@ dist-test/
 ledger.jsonl
 *.log
 .DS_Store
+.env
+.env.*
 coverage/
 agent-tool-ledger.policy.json
