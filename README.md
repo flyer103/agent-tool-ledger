@@ -167,7 +167,7 @@ agent-tool-ledger init --out "$HOME/.agent-tool-ledger/policy.json"
 agent-tool-ledger hook --policy "$HOME/.agent-tool-ledger/policy.json" --ledger "$HOME/.agent-tool-ledger/ledger.jsonl"
 ```
 
-Omit `--dialect` to detect Codex from `turn_id` or `"transcript_path": null`. Otherwise the payload is treated as Claude Code. Pass `--dialect claude-code` or `--dialect codex` to force a host.
+Omit `--dialect` to detect Codex from `turn_id` or `"transcript_path": null`. Otherwise the payload is treated as Claude Code. Pass `--dialect claude-code` or `--dialect codex` to force the protocol. Pass `--host <name>` to record built-in tools under that server label; the default is the dialect name. `mcp__<server>__<tool>` names keep the MCP server. `source` stays `hook:<dialect>`.
 
 On `PreToolUse`, a matching `deny` rule, or a secret in the tool input when `secretAction` is `deny` or `ask`, blocks the call. A matching `warn` rule, or a secret in the tool input when `secretAction` is `warn`, is allowed and written to the ledger as `decision: "warn"`. Claude Code `ask` returns `permissionDecision: "ask"`. Codex has no ask path, so ask becomes deny and the reason says so. On `PostToolUse`, the hook records duration and secret findings. `report` counts a warned call once when both `PreToolUse` and `PostToolUse` carry the same `tool_use_id`. `--redact-secrets` asks the host to replace secrets in the tool result.
 
@@ -254,7 +254,7 @@ This Desktop setup was verified end to end on dsh `0.4.0-rc.1` Desktop on macOS 
    agent-tool-ledger init --out "$HOME/.agent-tool-ledger/policy.json"
    ```
 
-2. Write `$HOME/.agent-tool-ledger/dsh-hooks.json` in Claude Code hooks format. Omit `matcher` so the hooks apply to every tool. Use absolute paths. If the Desktop app's `PATH` may not contain `node`, use `/abs/path/to/node /abs/path/to/agent-tool-ledger/dist/cli.js hook ...` instead of `agent-tool-ledger hook ...`.
+2. Write `$HOME/.agent-tool-ledger/dsh-hooks.json` in Claude Code hooks format. Omit `matcher` so the hooks apply to every tool. Use absolute paths and `--host dsh` so report labels built-in tools as `dsh/<tool>` while `source` stays `hook:claude-code`. If the Desktop app's `PATH` may not contain `node`, use `/abs/path/to/node /abs/path/to/agent-tool-ledger/dist/cli.js hook ...` instead of `agent-tool-ledger hook ...`.
 
    ```json
    {
@@ -264,7 +264,7 @@ This Desktop setup was verified end to end on dsh `0.4.0-rc.1` Desktop on macOS 
            "hooks": [
              {
                "type": "command",
-               "command": "agent-tool-ledger hook --dialect claude-code --policy /Users/me/.agent-tool-ledger/policy.json",
+               "command": "agent-tool-ledger hook --dialect claude-code --host dsh --policy /Users/me/.agent-tool-ledger/policy.json",
                "timeout": 10
              }
            ]
@@ -275,7 +275,7 @@ This Desktop setup was verified end to end on dsh `0.4.0-rc.1` Desktop on macOS 
            "hooks": [
              {
                "type": "command",
-               "command": "agent-tool-ledger hook --dialect claude-code --policy /Users/me/.agent-tool-ledger/policy.json",
+               "command": "agent-tool-ledger hook --dialect claude-code --host dsh --policy /Users/me/.agent-tool-ledger/policy.json",
                "timeout": 10
              }
            ]
@@ -309,7 +309,7 @@ This Desktop setup was verified end to end on dsh `0.4.0-rc.1` Desktop on macOS 
 
    The second row is required because dsh runs hook commands through its shell executor under the `workspace-write` sandbox even when the session preset is `danger-full-access`. Without that writable root, every ledger append fails with `EPERM` (hook stderr: `audit record dropped: EPERM`), while the hook still exits 0 and dsh keeps running. A patch replaces a row's whole config (no deep merge), so `mode` and `workspaceRoot` are copied from dsh-base. `additionalWritableRoots` must be a physical absolute directory that exists.
 
-5. Fully quit and reopen Desktop. Config is read at startup. Run any bash tool call in a new session, then `agent-tool-ledger report` should show `hook:claude-code` under sources. dsh session logs contain `hook/invoked` and `hook/result` events.
+5. Fully quit and reopen Desktop. Config is read at startup. Run any bash tool call in a new session, then `agent-tool-ledger report` should show `dsh/bash` under top tools and `hook:claude-code` under sources. dsh session logs contain `hook/invoked` and `hook/result` events.
 
 The Claude Code bridge documents that `PostToolUse` `updatedToolOutput` is unsupported. On dsh, `--redact-secrets` therefore does not rewrite the tool result the model sees, so omit it from the dsh example. A `decision: "block"` still reaches the model as post-tool feedback. The Codex bridge README documents post-tool blocking feedback and does not document output rewrite; treat dsh Codex redaction the same way unless that bridge later says it applies `updatedToolOutput`.
 
@@ -321,7 +321,7 @@ The same hook command works under `@deepseek-ai/dsh-hooks-codex` with a Codex `h
 
 ```text
 agent-tool-ledger wrap [--name <server>] [--policy <path>] [--ledger <path>] [--redact-secrets] -- <cmd> [args...]
-agent-tool-ledger hook [--dialect claude-code|codex] [--policy <path>] [--ledger <path>] [--redact-secrets]
+agent-tool-ledger hook [--dialect claude-code|codex] [--host <name>] [--policy <path>] [--ledger <path>] [--redact-secrets]
 agent-tool-ledger report [--ledger <path>] [--since <duration>] [--server <name>] [--json]
 agent-tool-ledger init [--out <path>] [--force]
 ```

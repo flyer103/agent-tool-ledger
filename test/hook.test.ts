@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { detectDialect, handleHookEvent } from "../src/hook.js";
+import { parseArgv } from "../src/args.js";
+import { detectDialect, handleHookEvent, splitToolName } from "../src/hook.js";
 import { MemoryLedger } from "../src/ledger.js";
 import { parsePolicy } from "../src/policy.js";
 
@@ -74,6 +75,29 @@ test("detectDialect uses turn_id or a null transcript_path", () => {
   assert.equal(detectDialect(CODEX_PRE), "codex");
   assert.equal(detectDialect({ transcript_path: null, hook_event_name: "SessionStart" }), "codex");
   assert.equal(detectDialect(CC_PRE, "codex"), "codex");
+});
+
+test("splitToolName uses the host label for built-in tools and keeps MCP server names", () => {
+  assert.deepEqual(splitToolName("bash", "claude-code"), { server: "claude-code", tool: "bash" });
+  assert.deepEqual(splitToolName("bash", "dsh"), { server: "dsh", tool: "bash" });
+  assert.deepEqual(splitToolName("mcp__filesystem__read_file", "dsh"), {
+    server: "filesystem",
+    tool: "read_file",
+  });
+});
+
+test("parseArgv accepts --host and rejects empty or whitespace names", () => {
+  const ok = parseArgv(["hook", "--dialect", "claude-code", "--host", "dsh"]);
+  assert.equal(ok.kind, "hook");
+  if (ok.kind === "hook") assert.equal(ok.host, "dsh");
+
+  const empty = parseArgv(["hook", "--host", ""]);
+  assert.equal(empty.kind, "error");
+  if (empty.kind === "error") assert.match(empty.message, /--host must be a non-empty name with no whitespace/);
+
+  const spaced = parseArgv(["hook", "--host", "dsh desktop"]);
+  assert.equal(spaced.kind, "error");
+  if (spaced.kind === "error") assert.match(spaced.message, /--host must be a non-empty name with no whitespace/);
 });
 
 test("claude-code and codex allow a clean PreToolUse with empty stdout", async () => {
@@ -305,4 +329,87 @@ test("cli hook records PostToolUse and report shows hook sources", { timeout: 15
   });
   assert.equal(report.code, 0);
   assert.match(report.stdout, /hook:claude-code/);
+});
+
+test("cli hook --host dsh reports dsh/bash and hook:claude-code", { timeout: 15_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atl-hook-dsh-"));
+  const ledger = join(dir, "ledger.jsonl");
+  const policy = join(dir, "policy.json");
+  await writeFile(policy, `${JSON.stringify({ defaultAction: "allow", rules: [] })}\n`, "utf8");
+
+  const pre = {
+    session_id: "dsh-sess",
+    transcript_path: "/tmp/dsh-transcript.jsonl",
+    cwd: "/tmp/project",
+    hook_event_name: "PreToolUse",
+    tool_name: "bash",
+    tool_input: { command: "ls" },
+    tool_use_id: "toolu_dsh_bash",
+  };
+  const post = {
+    ...pre,
+    hook_event_name: "PostToolUse",
+    tool_response: { stdout: "ok", stderr: "", interrupted: false, isImage: false },
+  };
+  const mcpPost = {
+    session_id: "dsh-sess",
+    transcript_path: "/tmp/dsh-transcript.jsonl",
+    cwd: "/tmp/project",
+    hook_event_name: "PostToolUse",
+    tool_name: "mcp__filesystem__read_file",
+    tool_input: { path: "/tmp/project/README.md" },
+    tool_response: { content: "ok" },
+    tool_use_id: "toolu_dsh_mcp",
+  };
+
+  const args = ["--dialect", "claude-code", "--host", "dsh", "--policy", policy, "--ledger", ledger];
+  const preResult = await runHook(`${JSON.stringify(pre)}\n`, args);
+  assert.equal(preResult.code, 0, preResult.stderr);
+  const postResult = await runHook(`${JSON.stringify(post)}\n`, args);
+  assert.equal(postResult.code, 0, postResult.stderr);
+  const mcpResult = await runHook(`${JSON.stringify(mcpPost)}\n`, args);
+  assert.equal(mcpResult.code, 0, mcpResult.stderr);
+
+  const text = await readFile(ledger, "utf8");
+  assert.match(text, /"server":"dsh"/);
+  assert.match(text, /"tool":"bash"/);
+  assert.match(text, /"server":"filesystem"/);
+  assert.match(text, /"tool":"read_file"/);
+  assert.match(text, /"source":"hook:claude-code"/);
+  assert.equal(text.includes('"server":"claude-code"'), false);
+
+  const report = await new Promise<{ code: number | null; stdout: string }>((resolve, reject) => {
+    const child = spawn(process.execPath, [cli, "report", "--ledger", ledger], { stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+    });
+    child.on("error", reject);
+    child.on("exit", (code) => resolve({ code, stdout }));
+  });
+  assert.equal(report.code, 0);
+  assert.match(report.stdout, /dsh\/bash/);
+  assert.match(report.stdout, /filesystem\/read_file/);
+  assert.match(report.stdout, /hook:claude-code/);
+  assert.equal(report.stdout.includes("claude-code/bash"), false);
+});
+
+test("cli hook without --host keeps the dialect as the built-in server label", { timeout: 15_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atl-hook-host-default-"));
+  const ledger = join(dir, "ledger.jsonl");
+  const payload = {
+    session_id: "cc-sess",
+    transcript_path: "/tmp/transcript.jsonl",
+    cwd: "/tmp/project",
+    hook_event_name: "PostToolUse",
+    tool_name: "bash",
+    tool_input: { command: "ls" },
+    tool_response: { stdout: "ok", stderr: "", interrupted: false, isImage: false },
+    tool_use_id: "toolu_default_host",
+  };
+  const post = await runHook(`${JSON.stringify(payload)}\n`, ["--dialect", "claude-code", "--ledger", ledger]);
+  assert.equal(post.code, 0, post.stderr);
+  const text = await readFile(ledger, "utf8");
+  assert.match(text, /"server":"claude-code"/);
+  assert.match(text, /"source":"hook:claude-code"/);
 });

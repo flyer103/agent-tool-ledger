@@ -6,6 +6,7 @@ export type HookDialect = "claude-code" | "codex";
 
 export interface HookRunOptions {
   dialect?: HookDialect;
+  host?: string;
   policy: CompiledPolicy;
   policyError?: string;
   ledger: LedgerWriter;
@@ -52,12 +53,12 @@ export function detectDialect(payload: Record<string, unknown>, forced?: HookDia
   return "claude-code";
 }
 
-export function splitToolName(toolName: string, dialect: HookDialect): { server: string; tool: string } {
+export function splitToolName(toolName: string, host: string): { server: string; tool: string } {
   const match = /^mcp__(.+?)__(.+)$/.exec(toolName);
   if (match?.[1] !== undefined && match[2] !== undefined) {
     return { server: match[1], tool: match[2] };
   }
-  return { server: dialect, tool: toolName.length > 0 ? toolName : "(unknown)" };
+  return { server: host, tool: toolName.length > 0 ? toolName : "(unknown)" };
 }
 
 function sourceOf(dialect: HookDialect): string {
@@ -265,6 +266,7 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
   }
 
   const dialect = detectDialect(payload, opts.dialect);
+  const host = opts.host ?? dialect;
   const event = parseEvent(payload, dialect);
   const source = sourceOf(dialect);
 
@@ -276,7 +278,7 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
         type: "session_start",
         ts: new Date(now()).toISOString(),
         sessionId: event.sessionId,
-        server: dialect,
+        server: host,
         command: "hook",
         redactSecrets: opts.redactSecrets,
         source,
@@ -294,7 +296,7 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
         type: "session_end",
         ts: new Date(now()).toISOString(),
         sessionId: event.sessionId,
-        server: dialect,
+        server: host,
         exitCode: 0,
         source,
       },
@@ -307,7 +309,7 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
     return { exitCode: 0, stdout: "" };
   }
 
-  const names = splitToolName(event.toolName, dialect);
+  const names = splitToolName(event.toolName, host);
   const argFindings = findingsOf(event.toolInput, "arg");
 
   if (event.event === "PreToolUse") {
