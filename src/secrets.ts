@@ -285,3 +285,30 @@ export function redactValue(value: unknown): { value: unknown; findings: PublicF
 export function containsRawSecret(text: string): boolean {
   return detectSecrets(text).length > 0;
 }
+
+export const ARG_PREVIEW_MAX_CHARS = 160;
+
+/**
+ * JSON-serialize tool input, replace every secret-scanner match with its
+ * masked preview, collapse whitespace, and truncate to 160 characters.
+ */
+export function matchedArgPreview(toolInput: unknown): string {
+  const serialized = JSON.stringify(toolInput ?? null) ?? "null";
+  const hits = detectSecrets(serialized);
+  let masked = serialized;
+  for (const hit of [...hits].sort((a, b) => b.start - a.start)) {
+    masked = `${masked.slice(0, hit.start)}${hit.preview}${masked.slice(hit.end)}`;
+  }
+  const collapsed = masked.replace(/\s+/g, " ").trim();
+  if (collapsed.length <= ARG_PREVIEW_MAX_CHARS) return collapsed;
+  return `${collapsed.slice(0, ARG_PREVIEW_MAX_CHARS - 3)}...`;
+}
+
+export function shouldRecordArgPreview(
+  enabled: boolean,
+  decision: string,
+  findings: ReadonlyArray<unknown>,
+): boolean {
+  if (!enabled) return false;
+  return decision !== "allow" || findings.length > 0;
+}

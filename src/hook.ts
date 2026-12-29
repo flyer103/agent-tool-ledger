@@ -1,5 +1,5 @@
 import { blockedMessage, evaluatePolicy, type CompiledPolicy, type PolicyDecision } from "./policy.js";
-import { inspectValue, redactValue } from "./secrets.js";
+import { inspectValue, matchedArgPreview, redactValue, shouldRecordArgPreview } from "./secrets.js";
 import type { Decision, LedgerWriter, SecretFinding, ToolCallRecord } from "./types.js";
 
 export type HookDialect = "claude-code" | "codex";
@@ -202,6 +202,7 @@ function toolCallRecord(input: {
   secretFindings: SecretFinding[];
   source: string;
   toolUseId?: string;
+  argPreview?: string;
 }): ToolCallRecord {
   const record: ToolCallRecord = {
     v: 1,
@@ -220,7 +221,18 @@ function toolCallRecord(input: {
   };
   if (input.matchedRule !== undefined) record.matchedRule = input.matchedRule;
   if (input.toolUseId !== undefined) record.toolUseId = input.toolUseId;
+  if (input.argPreview !== undefined) record.argPreview = input.argPreview;
   return record;
+}
+
+function previewForCall(
+  policy: CompiledPolicy,
+  decision: Decision,
+  findings: SecretFinding[],
+  toolInput: unknown,
+): string | undefined {
+  if (!shouldRecordArgPreview(policy.recordMatchedArgs, decision, findings)) return undefined;
+  return matchedArgPreview(toolInput);
 }
 
 export async function handleHookEvent(raw: string, opts: HookRunOptions): Promise<HookRunResult> {
@@ -336,6 +348,7 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
           secretFindings: argFindings,
           source,
           toolUseId: event.toolUseId,
+          argPreview: previewForCall(opts.policy, "deny", argFindings, event.toolInput),
         }),
         log,
       );
@@ -369,6 +382,7 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
           secretFindings: argFindings,
           source,
           toolUseId: event.toolUseId,
+          argPreview: previewForCall(opts.policy, "warn", argFindings, event.toolInput),
         }),
         log,
       );
@@ -420,6 +434,7 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
           secretFindings,
           source,
           toolUseId: event.toolUseId,
+          argPreview: previewForCall(opts.policy, recordedDecision, secretFindings, event.toolInput),
         }),
         log,
       );

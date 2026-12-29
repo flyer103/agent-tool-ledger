@@ -153,6 +153,148 @@ test("hook PreToolUse warn and PostToolUse for the same toolUseId count as one c
   assert.equal(report.summary.latencyMs.p50, 8);
 });
 
+test("hook-mode report shows Context Load, n/a latency, and matched arg previews", () => {
+  const records: LedgerRecord[] = [
+    {
+      v: 1,
+      type: "session_start",
+      ts: "2026-12-29T09:00:00.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      command: "hook",
+      redactSecrets: false,
+      source: "hook:claude-code",
+    },
+    call({
+      tool: "bash",
+      ts: "2026-12-29T10:00:01.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      durationMs: 0,
+      resultBytes: 400,
+      source: "hook:claude-code",
+    }),
+    call({
+      tool: "bash",
+      ts: "2026-12-29T10:00:02.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      durationMs: 0,
+      resultBytes: 80,
+      source: "hook:claude-code",
+    }),
+    call({
+      tool: "cordis_inspect",
+      ts: "2026-12-29T10:00:03.000Z",
+      sessionId: "dsh-b",
+      server: "dsh",
+      durationMs: 0,
+      resultBytes: 2520,
+      source: "hook:claude-code",
+    }),
+    call({
+      tool: "read",
+      ts: "2026-12-29T10:00:04.000Z",
+      sessionId: "dsh-b",
+      server: "dsh",
+      durationMs: 0,
+      resultBytes: 8,
+      source: "hook:claude-code",
+    }),
+    call({
+      tool: "bash",
+      ts: "2026-12-29T10:00:05.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      decision: "warn",
+      matchedRule: "warn-rm",
+      durationMs: 0,
+      resultBytes: 12,
+      source: "hook:claude-code",
+      argPreview: '{"command":"rm -rf /tmp/build"}',
+    }),
+    call({
+      tool: "bash",
+      ts: "2026-12-29T10:00:06.000Z",
+      sessionId: "dsh-b",
+      server: "dsh",
+      decision: "deny",
+      matchedRule: "deny-force",
+      durationMs: 0,
+      resultBytes: 0,
+      isError: true,
+      source: "hook:claude-code",
+      argPreview: '{"command":"rm -rf /"}',
+    }),
+    call({
+      tool: "bash",
+      ts: "2026-12-29T10:00:07.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      durationMs: 0,
+      resultBytes: 16,
+      source: "hook:claude-code",
+      secretFindings: [{ ruleId: "jwt", direction: "arg", preview: "eyJ****ssw5c" }],
+      argPreview: '{"command":"curl -H Authorization: eyJ****ssw5c"}',
+    }),
+  ];
+
+  const report = buildReport(records);
+  assert.equal(report.summary.hookMode, true);
+  assert.equal(report.summary.total, 7);
+  assert.equal(report.context.length, 0);
+  assert.ok(report.contextLoad);
+  assert.equal(report.contextLoad?.resultBytes, 400 + 80 + 2520 + 8 + 12 + 0 + 16);
+  assert.equal(report.contextLoad?.estTokens, Math.ceil((400 + 80 + 2520 + 8 + 12 + 0 + 16) / 4));
+  assert.equal(report.contextLoad?.tools[0]?.tool, "cordis_inspect");
+  assert.equal(report.contextLoad?.tools[0]?.calls, 1);
+  assert.equal(report.contextLoad?.tools[0]?.totalEstTokens, 630);
+  assert.equal(report.contextLoad?.tools[0]?.avgEstTokens, 630);
+  assert.equal(report.contextLoad?.tools[0]?.maxEstTokens, 630);
+  const bashLoad = report.contextLoad?.tools.find((tool) => tool.tool === "bash");
+  assert.equal(bashLoad?.calls, 5);
+  assert.equal(bashLoad?.totalEstTokens, 100 + 20 + 3 + 0 + 4);
+  assert.equal(bashLoad?.maxEstTokens, 100);
+  assert.equal(report.contextLoad?.sessions[0]?.sessionId, "dsh-b");
+  assert.equal(report.contextLoad?.sessions[0]?.estTokens, 630 + 2);
+  assert.equal(report.contextLoad?.heaviest[0]?.tool, "cordis_inspect");
+  assert.equal(report.contextLoad?.heaviest[0]?.estTokens, 630);
+  assert.equal(report.contextLoad?.heaviest[0]?.sessionId, "dsh-b");
+  assert.equal(report.matched.length, 2);
+  assert.equal(report.matched[0]?.argPreview, '{"command":"rm -rf /tmp/build"}');
+  assert.equal(report.secrets[0]?.argPreview, '{"command":"curl -H Authorization: eyJ****ssw5c"}');
+
+  const text = formatReport(report, "/tmp/ledger.jsonl");
+  assert.match(text, /latency   n\/a \(hook mode\)/);
+  assert.equal(text.includes("p50 0ms"), false);
+  assert.match(text, /avg tok/);
+  assert.match(text, /Context Load/);
+  assert.match(text, /results   3036 bytes   759 tok/);
+  assert.match(text, /dsh\/cordis_inspect/);
+  assert.match(text, /630/);
+  assert.match(text, /Matched Calls/);
+  assert.match(text, /rm -rf \/tmp\/build/);
+  assert.match(text, /eyJ\*\*\*\*ssw5c/);
+  assert.match(text, /Context Budget/);
+  assert.match(text, /none/);
+});
+
+test("wrap windows keep p50 latency and still report Context Load", () => {
+  const records: LedgerRecord[] = [
+    call({ tool: "read_file", ts: "2026-12-28T10:00:01.000Z", durationMs: 10, resultBytes: 40, source: "wrap" }),
+    call({ tool: "read_file", ts: "2026-12-28T10:00:02.000Z", durationMs: 30, resultBytes: 80, source: "wrap" }),
+  ];
+  const report = buildReport(records);
+  assert.equal(report.summary.hookMode, false);
+  const text = formatReport(report, "/tmp/ledger.jsonl");
+  assert.match(text, /p50/);
+  assert.match(text, /p95/);
+  assert.equal(text.includes("n/a (hook mode)"), false);
+  assert.match(text, /Context Load/);
+  assert.equal(report.contextLoad?.resultBytes, 120);
+  assert.equal(report.contextLoad?.estTokens, 30);
+});
+
 test("latest catalog per server wins and server filter applies", () => {
   const older: ToolsCatalogRecord = {
     v: 1,

@@ -2,6 +2,7 @@ import { BLOAT_TOKEN_THRESHOLD } from "./catalog.js";
 import { parseSince } from "./duration.js";
 import { filterRecords } from "./ledger.js";
 import type {
+  Decision,
   DuplicateGroup,
   LedgerRecord,
   SecretFinding,
@@ -23,6 +24,7 @@ export interface ToolStat {
   errors: number;
   denied: number;
   p50Ms: number | null;
+  avgEstTokens: number;
 }
 
 export interface SecretRow {
@@ -34,6 +36,47 @@ export interface SecretRow {
   ruleId: string;
   preview: string;
   redacted: boolean;
+  argPreview?: string;
+}
+
+export interface MatchedCallRow {
+  ts: string;
+  sessionId: string;
+  server: string;
+  tool: string;
+  decision: Decision;
+  matchedRule?: string;
+  argPreview?: string;
+}
+
+export interface ContextLoadTool {
+  server: string;
+  tool: string;
+  calls: number;
+  totalEstTokens: number;
+  avgEstTokens: number;
+  maxEstTokens: number;
+}
+
+export interface ContextLoadSession {
+  sessionId: string;
+  estTokens: number;
+}
+
+export interface ContextLoadCall {
+  ts: string;
+  sessionId: string;
+  server: string;
+  tool: string;
+  estTokens: number;
+}
+
+export interface ContextLoad {
+  resultBytes: number;
+  estTokens: number;
+  tools: ContextLoadTool[];
+  sessions: ContextLoadSession[];
+  heaviest: ContextLoadCall[];
 }
 
 export interface ContextServer {
@@ -63,10 +106,13 @@ export interface Report {
     warned: number;
     errors: number;
     latencyMs: { p50: number | null; p95: number | null };
+    hookMode: boolean;
     topTools: ToolStat[];
     sources: Array<{ source: string; count: number }>;
   };
   secrets: SecretRow[];
+  matched: MatchedCallRow[];
+  contextLoad: ContextLoad | null;
   context: ContextServer[];
 }
 
@@ -111,6 +157,20 @@ function isCatalog(record: LedgerRecord): record is ToolsCatalogRecord {
   return record.type === "tools_catalog";
 }
 
+/** Same estimator as catalog token counts, applied to result bytes. */
+export function estTokensFromBytes(bytes: number): number {
+  return Math.ceil(bytes / 4);
+}
+
+function isHookSource(source: string | undefined): boolean {
+  return (source ?? "wrap").startsWith("hook:");
+}
+
+function avgTokens(total: number, calls: number): number {
+  if (calls <= 0) return 0;
+  return Math.round(total / calls);
+}
+
 export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}): Report {
   const now = filter.now ?? Date.now();
   const sinceMs = filter.since !== undefined ? parseSince(filter.since, now) : undefined;
@@ -146,6 +206,10 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
       errors: list.filter((call) => call.isError && call.decision !== "deny").length,
       denied: list.filter((call) => call.decision === "deny").length,
       p50Ms: percentile(latencies, 50),
+      avgEstTokens: avgTokens(
+        list.reduce((sum, call) => sum + estTokensFromBytes(call.resultBytes), 0),
+        list.length,
+      ),
     };
   });
   topTools.sort((a, b) => b.count - a.count || a.server.localeCompare(b.server) || a.tool.localeCompare(b.tool));
@@ -160,9 +224,22 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
     .sort((a, b) => b.count - a.count || a.source.localeCompare(b.source));
 
   const secrets: SecretRow[] = [];
+  const matched: MatchedCallRow[] = [];
   for (const call of calls) {
+    if (call.decision !== "allow") {
+      const row: MatchedCallRow = {
+        ts: call.ts,
+        sessionId: call.sessionId,
+        server: call.server,
+        tool: call.tool,
+        decision: call.decision,
+      };
+      if (call.matchedRule !== undefined) row.matchedRule = call.matchedRule;
+      if (call.argPreview !== undefined) row.argPreview = call.argPreview;
+      matched.push(row);
+    }
     for (const finding of call.secretFindings) {
-      secrets.push({
+      const secret: SecretRow = {
         ts: call.ts,
         sessionId: call.sessionId,
         server: call.server,
@@ -171,8 +248,67 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
         ruleId: finding.ruleId,
         preview: finding.preview,
         redacted: finding.redacted === true,
+      };
+      if (call.argPreview !== undefined) secret.argPreview = call.argPreview;
+      secrets.push(secret);
+    }
+  }
+
+  const hookMode = calls.length > 0 && calls.every((call) => isHookSource(call.source));
+  const loadCalls = calls.filter((call) => typeof call.resultBytes === "number");
+  let contextLoad: ContextLoad | null = null;
+  if (loadCalls.length > 0) {
+    const resultBytes = loadCalls.reduce((sum, call) => sum + call.resultBytes, 0);
+    const toolLoad = new Map<string, { server: string; tool: string; tokens: number[] }>();
+    const sessionLoad = new Map<string, number>();
+    const heaviest: ContextLoadCall[] = [];
+    for (const call of loadCalls) {
+      const tokens = estTokensFromBytes(call.resultBytes);
+      const key = `${call.server}\0${call.tool}`;
+      const bucket = toolLoad.get(key) ?? { server: call.server, tool: call.tool, tokens: [] };
+      bucket.tokens.push(tokens);
+      toolLoad.set(key, bucket);
+      sessionLoad.set(call.sessionId, (sessionLoad.get(call.sessionId) ?? 0) + tokens);
+      heaviest.push({
+        ts: call.ts,
+        sessionId: call.sessionId,
+        server: call.server,
+        tool: call.tool,
+        estTokens: tokens,
       });
     }
+    const tools: ContextLoadTool[] = [...toolLoad.values()]
+      .map((bucket) => {
+        const totalEstTokens = bucket.tokens.reduce((sum, value) => sum + value, 0);
+        return {
+          server: bucket.server,
+          tool: bucket.tool,
+          calls: bucket.tokens.length,
+          totalEstTokens,
+          avgEstTokens: avgTokens(totalEstTokens, bucket.tokens.length),
+          maxEstTokens: bucket.tokens.reduce((max, value) => Math.max(max, value), 0),
+        };
+      })
+      .sort(
+        (a, b) =>
+          b.totalEstTokens - a.totalEstTokens || a.server.localeCompare(b.server) || a.tool.localeCompare(b.tool),
+      )
+      .slice(0, 10);
+    const loadSessions: ContextLoadSession[] = [...sessionLoad.entries()]
+      .map(([sessionId, estTokens]) => ({ sessionId, estTokens }))
+      .sort((a, b) => b.estTokens - a.estTokens || a.sessionId.localeCompare(b.sessionId))
+      .slice(0, 5);
+    heaviest.sort(
+      (a, b) =>
+        b.estTokens - a.estTokens || a.ts.localeCompare(b.ts) || a.sessionId.localeCompare(b.sessionId),
+    );
+    contextLoad = {
+      resultBytes,
+      estTokens: estTokensFromBytes(resultBytes),
+      tools,
+      sessions: loadSessions,
+      heaviest: heaviest.slice(0, 5),
+    };
   }
 
   const catalogs = new Map<string, ToolsCatalogRecord>();
@@ -241,10 +377,13 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
           95,
         ),
       },
+      hookMode,
       topTools,
       sources,
     },
     secrets,
+    matched,
+    contextLoad,
     context,
   };
 }
@@ -275,18 +414,26 @@ export function formatReport(report: Report, ledgerPath: string): string {
   lines.push(`  denied    ${report.summary.denied}`);
   lines.push(`  warned    ${report.summary.warned}`);
   lines.push(`  errors    ${report.summary.errors}`);
-  lines.push(`  latency   p50 ${ms(report.summary.latencyMs.p50)}   p95 ${ms(report.summary.latencyMs.p95)}`);
+  if (report.summary.hookMode) {
+    lines.push("  latency   n/a (hook mode)");
+  } else {
+    lines.push(`  latency   p50 ${ms(report.summary.latencyMs.p50)}   p95 ${ms(report.summary.latencyMs.p95)}`);
+  }
   lines.push("");
   if (report.summary.topTools.length === 0) {
     lines.push("  top tools  none");
   } else {
     lines.push("  top tools");
-    lines.push(`  ${pad("tool", 28, "left")} ${pad("calls", 5)} ${pad("p50", 7)} ${pad("err", 4)} ${pad("deny", 4)}`);
+    const metricHeader = report.summary.hookMode ? "avg tok" : "p50";
+    lines.push(
+      `  ${pad("tool", 28, "left")} ${pad("calls", 5)} ${pad(metricHeader, 7)} ${pad("err", 4)} ${pad("deny", 4)}`,
+    );
     for (const tool of report.summary.topTools.slice(0, 12)) {
       const name = `${tool.server}/${tool.tool}`;
       const label = name.length > 28 ? `${name.slice(0, 25)}...` : name;
+      const metric = report.summary.hookMode ? String(tool.avgEstTokens) : ms(tool.p50Ms);
       lines.push(
-        `  ${pad(label, 28, "left")} ${pad(tool.count, 5)} ${pad(ms(tool.p50Ms), 7)} ${pad(tool.errors, 4)} ${pad(tool.denied, 4)}`,
+        `  ${pad(label, 28, "left")} ${pad(tool.count, 5)} ${pad(metric, 7)} ${pad(tool.errors, 4)} ${pad(tool.denied, 4)}`,
       );
     }
   }
@@ -312,9 +459,64 @@ export function formatReport(report: Report, ledgerPath: string): string {
       lines.push(
         `  ${pad(finding.direction, 9, "left")} ${pad(finding.ruleId, 20, "left")} ${pad(finding.preview, 22, "left")} ${tool}${flag}`,
       );
+      if (finding.argPreview !== undefined) {
+        lines.push(`           args  ${finding.argPreview}`);
+      }
     }
     if (report.secrets.length > 20) {
       lines.push(`  … and ${report.secrets.length - 20} more`);
+    }
+  }
+
+  lines.push("");
+  lines.push("Matched Calls");
+  if (report.matched.length === 0) {
+    lines.push("  none");
+  } else {
+    lines.push(`  ${pad("decision", 8, "left")} ${pad("tool", 28, "left")} preview`);
+    for (const row of report.matched.slice(0, 20)) {
+      const name = `${row.server}/${row.tool}`;
+      const label = name.length > 28 ? `${name.slice(0, 25)}...` : name;
+      const preview = row.argPreview ?? "";
+      lines.push(`  ${pad(row.decision, 8, "left")} ${pad(label, 28, "left")} ${preview}`.trimEnd());
+    }
+    if (report.matched.length > 20) {
+      lines.push(`  … and ${report.matched.length - 20} more`);
+    }
+  }
+
+  lines.push("");
+  lines.push("Context Load");
+  if (report.contextLoad === null) {
+    lines.push("  none");
+  } else {
+    const load = report.contextLoad;
+    lines.push(`  results   ${load.resultBytes} bytes   ${load.estTokens} tok`);
+    if (load.tools.length > 0) {
+      lines.push("  top tools");
+      lines.push(
+        `  ${pad("tool", 28, "left")} ${pad("calls", 5)} ${pad("total", 8)} ${pad("avg", 7)} ${pad("max", 7)}`,
+      );
+      for (const tool of load.tools) {
+        const name = `${tool.server}/${tool.tool}`;
+        const label = name.length > 28 ? `${name.slice(0, 25)}...` : name;
+        lines.push(
+          `  ${pad(label, 28, "left")} ${pad(tool.calls, 5)} ${pad(tool.totalEstTokens, 8)} ${pad(tool.avgEstTokens, 7)} ${pad(tool.maxEstTokens, 7)}`,
+        );
+      }
+    }
+    if (load.sessions.length > 0) {
+      lines.push("  sessions");
+      for (const session of load.sessions) {
+        const label = session.sessionId.length > 28 ? `${session.sessionId.slice(0, 25)}...` : session.sessionId;
+        lines.push(`  ${pad(label, 28, "left")} ${pad(session.estTokens, 8)} tok`);
+      }
+    }
+    if (load.heaviest.length > 0) {
+      lines.push("  heaviest calls");
+      for (const call of load.heaviest) {
+        lines.push(`  ${call.ts}  ${call.sessionId}  ${call.server}/${call.tool}  ${call.estTokens} tok`);
+      }
     }
   }
 
