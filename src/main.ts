@@ -401,7 +401,9 @@ export async function main(argv: string[]): Promise<number> {
   }
   if (parsed.kind === "error") {
     process.stderr.write(`agent-tool-ledger: ${parsed.message}\n\n${HELP}`);
-    return 2;
+    // Claude Code and Codex treat hook exit 2 as BLOCK. Usage errors must not
+    // deny every tool call; exit 1 is a non-blocking hook error in both hosts.
+    return argv[2] === "hook" ? 1 : 2;
   }
   if (parsed.kind === "init") return runInit(parsed);
   if (parsed.kind === "report") return runReport(parsed);

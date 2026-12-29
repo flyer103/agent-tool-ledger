@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - README documents the dsh Desktop hook setup verified on dsh `0.4.0-rc.1` on macOS on 2026-12-29: home policy, absolute-path `dsh-hooks.json` with `--host dsh`, the required `dsh-hook-protocol` peer, the `cordis.patch.yml` mount plus sandbox writable root, and quit-and-reopen verification. The notes that dsh does not apply `updatedToolOutput` and that hook `durationMs` is `0` remain.
 
+### Fixed
+
+- `hook` argument and usage errors now exit 1 instead of 2. Claude Code and Codex treat exit 2 as BLOCK, so a typo such as a bad `--dialect` or `--host` no longer denies every tool call. `wrap`, `report`, and `init` usage errors still exit 2.
+
 ## [0.2.0] - 2027-01-01
 
 First npm release. 0.1.0 was tagged on GitHub but never published to npm.

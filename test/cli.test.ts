@@ -71,10 +71,33 @@ test("unknown commands and bad wrap usage exit 2", async () => {
 
 test("hook --host rejects empty and whitespace names", async () => {
   const empty = await run(["hook", "--host", ""]);
-  assert.equal(empty.code, 2);
+  assert.equal(empty.code, 1);
   assert.match(empty.stderr, /--host must be a non-empty name with no whitespace/);
 
   const spaced = await run(["hook", "--host", "dsh desktop"]);
-  assert.equal(spaced.code, 2);
+  assert.equal(spaced.code, 1);
   assert.match(spaced.stderr, /--host must be a non-empty name with no whitespace/);
+});
+
+test("hook usage errors exit 1 while wrap, report, and init usage errors stay 2", async () => {
+  const dialect = await run(["hook", "--dialect", "dsh"]);
+  assert.equal(dialect.code, 1);
+  assert.match(dialect.stderr, /--dialect must be claude-code or codex/);
+
+  const host = await run(["hook", "--host", ""]);
+  assert.equal(host.code, 1);
+  assert.match(host.stderr, /--host must be a non-empty name with no whitespace/);
+
+  const unknown = await run(["hook", "--not-a-flag"]);
+  assert.equal(unknown.code, 1);
+  assert.match(unknown.stderr, /unknown hook argument --not-a-flag/);
+
+  const wrap = await run(["wrap", "--nope"]);
+  assert.equal(wrap.code, 2);
+
+  const report = await run(["report", "--nope"]);
+  assert.equal(report.code, 2);
+
+  const init = await run(["init", "--nope"]);
+  assert.equal(init.code, 2);
 });
