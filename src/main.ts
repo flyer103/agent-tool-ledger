@@ -39,6 +39,7 @@ Report:
 
 Hook:
   --dialect <name>     claude-code or codex (default: detect from the stdin payload)
+  --host <name>        Server label for built-in tools (default: dialect name)
   --policy <path>      Policy JSON (default: $AGENT_TOOL_LEDGER_POLICY, or allow all)
   --ledger <path>      Ledger JSONL (default: $AGENT_TOOL_LEDGER_PATH or ~/.agent-tool-ledger/ledger.jsonl)
   --redact-secrets     Ask the host to replace secrets in the tool result
@@ -359,6 +360,7 @@ async function runHook(opts: HookArgs): Promise<number> {
 
     const result = await handleHookEvent(raw, {
       ...(opts.dialect !== undefined ? { dialect: opts.dialect } : {}),
+      ...(opts.host !== undefined ? { host: opts.host } : {}),
       policy,
       ...(policyError !== undefined ? { policyError } : {}),
       ledger,

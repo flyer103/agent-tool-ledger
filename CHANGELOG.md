@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `hook --host <name>` records built-in tools under that server label. The default remains the dialect name. `mcp__<server>__<tool>` names still use the MCP server, and `source` stays `hook:<dialect>`. `--host` must be a non-empty name with no whitespace.
+
+### Changed
+
+- README documents the dsh Desktop hook setup verified on dsh `0.4.0-rc.1` on macOS on 2026-12-29: home policy, absolute-path `dsh-hooks.json` with `--host dsh`, the required `dsh-hook-protocol` peer, the `cordis.patch.yml` mount plus sandbox writable root, and quit-and-reopen verification. The notes that dsh does not apply `updatedToolOutput` and that hook `durationMs` is `0` remain.
+
 ## [0.2.0] - 2027-01-01
 
 First npm release. 0.1.0 was tagged on GitHub but never published to npm.

@@ -27,9 +27,14 @@ export type HookDialectFlag = "claude-code" | "codex";
 export interface HookArgs {
   kind: "hook";
   dialect?: HookDialectFlag;
+  host?: string;
   policy?: string;
   ledger?: string;
   redactSecrets: boolean;
+}
+
+export function isValidHookHost(value: string): boolean {
+  return value.length > 0 && !/\s/.test(value);
 }
 
 export interface HelpArgs {
@@ -187,6 +192,7 @@ function parseInit(argv: string[]): ParsedArgs {
 
 function parseHook(argv: string[]): ParsedArgs {
   let dialect: HookDialectFlag | undefined;
+  let host: string | undefined;
   let policy: string | undefined;
   let ledger: string | undefined;
   let redactSecrets = false;
@@ -201,7 +207,7 @@ function parseHook(argv: string[]): ParsedArgs {
       i += 1;
       continue;
     }
-    if (arg === "--dialect" || arg === "--policy" || arg === "--ledger") {
+    if (arg === "--dialect" || arg === "--host" || arg === "--policy" || arg === "--ledger") {
       const taken = takeValue(argv, i, arg);
       if ("kind" in taken) return taken;
       if (arg === "--dialect") {
@@ -209,6 +215,12 @@ function parseHook(argv: string[]): ParsedArgs {
           return { kind: "error", message: `--dialect must be claude-code or codex` };
         }
         dialect = taken.value;
+      }
+      if (arg === "--host") {
+        if (!isValidHookHost(taken.value)) {
+          return { kind: "error", message: `--host must be a non-empty name with no whitespace` };
+        }
+        host = taken.value;
       }
       if (arg === "--policy") policy = taken.value;
       if (arg === "--ledger") ledger = taken.value;
@@ -220,6 +232,7 @@ function parseHook(argv: string[]): ParsedArgs {
 
   const parsed: HookArgs = { kind: "hook", redactSecrets };
   if (dialect !== undefined) parsed.dialect = dialect;
+  if (host !== undefined) parsed.host = host;
   if (policy !== undefined) parsed.policy = policy;
   if (ledger !== undefined) parsed.ledger = ledger;
   return parsed;

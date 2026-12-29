@@ -32,6 +32,7 @@ test("cli help and version", async () => {
   assert.equal(help.code, 0);
   assert.match(help.stdout, /wrap/);
   assert.match(help.stdout, /hook/);
+  assert.match(help.stdout, /--host <name>/);
   assert.match(help.stdout, /report/);
   assert.match(help.stdout, /init/);
 
@@ -66,4 +67,14 @@ test("unknown commands and bad wrap usage exit 2", async () => {
   const wrap = await run(["wrap", "--name", "fs"]);
   assert.equal(wrap.code, 2);
   assert.match(wrap.stderr, /wrap requires/);
+});
+
+test("hook --host rejects empty and whitespace names", async () => {
+  const empty = await run(["hook", "--host", ""]);
+  assert.equal(empty.code, 2);
+  assert.match(empty.stderr, /--host must be a non-empty name with no whitespace/);
+
+  const spaced = await run(["hook", "--host", "dsh desktop"]);
+  assert.equal(spaced.code, 2);
+  assert.match(spaced.stderr, /--host must be a non-empty name with no whitespace/);
 });
