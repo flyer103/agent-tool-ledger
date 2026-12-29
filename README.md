@@ -55,11 +55,11 @@ Context Load
   7e7f94b3-f647-4b67-a15f-9...      108 tok
   bde2b5c8-ce8e-490c-b4cd-c...       68 tok
   heaviest calls
-  2026-12-29T10:31:09.406Z  7e7f94b3-f647-4b67-a15f-966838bb2f87  mock/dangerous_tool  30 tok
-  2026-12-29T10:31:09.480Z  bde2b5c8-ce8e-490c-b4cd-c68cef5041d4  mock/dangerous_tool  30 tok
-  2026-12-29T10:31:09.408Z  7e7f94b3-f647-4b67-a15f-966838bb2f87  mock/secret_tool  26 tok
-  2026-12-29T10:31:09.481Z  bde2b5c8-ce8e-490c-b4cd-c68cef5041d4  mock/secret_tool  21 tok
-  2026-12-29T10:31:09.408Z  7e7f94b3-f647-4b67-a15f-966838bb2f87  mock/error_tool  18 tok
+  2026-12-29 10:31:09  7e7f94b3-f647-4b67-a15f-966838bb2f87  mock/dangerous_tool  30 tok
+  2026-12-29 10:31:09  bde2b5c8-ce8e-490c-b4cd-c68cef5041d4  mock/dangerous_tool  30 tok
+  2026-12-29 10:31:09  7e7f94b3-f647-4b67-a15f-966838bb2f87  mock/secret_tool  26 tok
+  2026-12-29 10:31:09  bde2b5c8-ce8e-490c-b4cd-c68cef5041d4  mock/secret_tool  21 tok
+  2026-12-29 10:31:09  7e7f94b3-f647-4b67-a15f-966838bb2f87  mock/error_tool  18 tok
 
 Context Budget
   mock  9 tools  762 tok/turn  reclaim 644 tok/turn
@@ -394,7 +394,7 @@ Each ledger line is a versioned JSON object: `session_start`, `tools_catalog`, `
 
 A `tool_call` stores the timestamp, session, server, tool, decision, optional matched rule, duration, argument and result sizes, error flag, and secret findings. Findings keep a rule id, direction (`arg` or `result`), and a masked preview such as `ghp_****9f2a`. Raw secrets and raw arguments are not written unless `recordMatchedArgs` is enabled; then a matched call stores only a masked, truncated `argPreview` of the tool input (JSON-serialized, secret-scanner matches replaced by their masked previews, whitespace collapsed, at most 160 characters). Plain allowed calls never get that field.
 
-When the selected window has `tool_call` records, `report` prints a `Context Load` section from `resultBytes`: total result bytes and estimated tokens (`ceil(bytes / 4)`), the top 10 tools by total estimated tokens, the top 5 sessions, and the 5 heaviest single calls. The catalog-based `Context Budget` section is unchanged.
+When the selected window has `tool_call` records, `report` prints a `Context Load` section from `resultBytes`: total result bytes and estimated tokens (`ceil(bytes / 4)`), the top 10 tools by total estimated tokens, the top 5 sessions, and the 5 heaviest single calls with a result (`resultBytes` > 0). Human timestamps use the process local timezone. If the window has no session records, the header counts distinct `sessionId` values from `tool_call` records. The catalog-based `Context Budget` section is unchanged.
 
 `--redact-secrets` replaces matched secrets in inbound `tools/call` results with `[REDACTED:<ruleId>]` before the client sees them, and marks those findings as redacted.
 

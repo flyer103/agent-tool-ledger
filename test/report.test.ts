@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { buildReport, formatReport, percentile } from "../src/report.js";
+import { buildReport, formatLocalTimestamp, formatReport, percentile } from "../src/report.js";
 import type { LedgerRecord, ToolCallRecord, ToolsCatalogRecord } from "../src/types.js";
 
 function call(partial: Partial<ToolCallRecord> & Pick<ToolCallRecord, "tool" | "ts">): ToolCallRecord {
@@ -293,6 +293,104 @@ test("wrap windows keep p50 latency and still report Context Load", () => {
   assert.match(text, /Context Load/);
   assert.equal(report.contextLoad?.resultBytes, 120);
   assert.equal(report.contextLoad?.estTokens, 30);
+});
+
+test("human report timestamps use the process local timezone", () => {
+  const previous = process.env.TZ;
+  process.env.TZ = "Asia/Shanghai";
+  try {
+    assert.equal(formatLocalTimestamp("2026-12-29T10:32:57.000Z"), "2026-12-29 18:32:57");
+    const report = buildReport([
+      call({
+        tool: "bash",
+        ts: "2026-12-29T10:32:57.000Z",
+        sessionId: "dsh-a",
+        server: "dsh",
+        resultBytes: 400,
+        source: "hook:claude-code",
+      }),
+    ]);
+    assert.equal(report.contextLoad?.heaviest[0]?.ts, "2026-12-29T10:32:57.000Z");
+    const text = formatReport(report, "/tmp/ledger.jsonl");
+    assert.match(text, /2026-12-29 18:32:57/);
+    assert.equal(text.includes("2026-12-29T10:32:57.000Z"), false);
+    assert.equal(text.includes("2026-12-29T10:32:57Z"), false);
+  } finally {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  }
+});
+
+test("hook windows count distinct tool_call sessions when no session records exist", () => {
+  const records: LedgerRecord[] = [
+    call({
+      tool: "bash",
+      ts: "2026-12-29T10:00:01.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      source: "hook:claude-code",
+    }),
+    call({
+      tool: "bash",
+      ts: "2026-12-29T10:00:02.000Z",
+      sessionId: "dsh-b",
+      server: "dsh",
+      source: "hook:claude-code",
+    }),
+    call({
+      tool: "read",
+      ts: "2026-12-29T10:00:03.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      source: "hook:claude-code",
+    }),
+  ];
+  const report = buildReport(records);
+  assert.equal(report.summary.sessions, 2);
+  assert.match(formatReport(report, "/tmp/ledger.jsonl"), /sessions: 2/);
+});
+
+test("heaviest Context Load calls skip resultBytes 0", () => {
+  const records: LedgerRecord[] = [
+    call({
+      tool: "bash",
+      ts: "2026-12-29T10:00:01.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      decision: "warn",
+      resultBytes: 0,
+      source: "hook:claude-code",
+      toolUseId: "toolu_pre",
+    }),
+    call({
+      tool: "bash",
+      ts: "2026-12-29T10:00:02.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      resultBytes: 80,
+      source: "hook:claude-code",
+    }),
+    call({
+      tool: "cordis_inspect",
+      ts: "2026-12-29T10:00:03.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      resultBytes: 400,
+      source: "hook:claude-code",
+    }),
+  ];
+  const report = buildReport(records);
+  assert.deepEqual(
+    report.contextLoad?.heaviest.map((row) => row.tool),
+    ["cordis_inspect", "bash"],
+  );
+  assert.equal(
+    report.contextLoad?.heaviest.some((row) => row.estTokens === 0),
+    false,
+  );
+  const text = formatReport(report, "/tmp/ledger.jsonl");
+  assert.match(text, /heaviest calls/);
+  assert.equal(text.includes(" 0 tok"), false);
 });
 
 test("latest catalog per server wins and server filter applies", () => {

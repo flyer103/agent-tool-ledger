@@ -171,6 +171,23 @@ function avgTokens(total: number, calls: number): number {
   return Math.round(total / calls);
 }
 
+function pad2(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+/** Compact local time for human report output. JSON and the ledger stay ISO UTC. */
+export function formatLocalTimestamp(iso: string): string {
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime())) return iso;
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+}
+
+function countSessions(records: LedgerRecord[], calls: ToolCallRecord[]): number {
+  const starts = records.filter((record) => record.type === "session_start").length;
+  if (starts > 0) return starts;
+  return new Set(calls.map((call) => call.sessionId)).size;
+}
+
 export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}): Report {
   const now = filter.now ?? Date.now();
   const sinceMs = filter.since !== undefined ? parseSince(filter.since, now) : undefined;
@@ -186,7 +203,7 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
   const denied = calls.filter((call) => call.decision === "deny").length;
   const warned = calls.filter((call) => call.decision === "warn").length;
   const errors = calls.filter((call) => call.isError && call.decision !== "deny").length;
-  const sessions = filtered.filter((record) => record.type === "session_start").length;
+  const sessions = countSessions(filtered, calls);
 
   const toolMap = new Map<string, ToolCallRecord[]>();
   for (const call of calls) {
@@ -269,13 +286,15 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
       bucket.tokens.push(tokens);
       toolLoad.set(key, bucket);
       sessionLoad.set(call.sessionId, (sessionLoad.get(call.sessionId) ?? 0) + tokens);
-      heaviest.push({
-        ts: call.ts,
-        sessionId: call.sessionId,
-        server: call.server,
-        tool: call.tool,
-        estTokens: tokens,
-      });
+      if (call.resultBytes > 0) {
+        heaviest.push({
+          ts: call.ts,
+          sessionId: call.sessionId,
+          server: call.server,
+          tool: call.tool,
+          estTokens: tokens,
+        });
+      }
     }
     const tools: ContextLoadTool[] = [...toolLoad.values()]
       .map((bucket) => {
@@ -515,7 +534,9 @@ export function formatReport(report: Report, ledgerPath: string): string {
     if (load.heaviest.length > 0) {
       lines.push("  heaviest calls");
       for (const call of load.heaviest) {
-        lines.push(`  ${call.ts}  ${call.sessionId}  ${call.server}/${call.tool}  ${call.estTokens} tok`);
+        lines.push(
+          `  ${formatLocalTimestamp(call.ts)}  ${call.sessionId}  ${call.server}/${call.tool}  ${call.estTokens} tok`,
+        );
       }
     }
   }

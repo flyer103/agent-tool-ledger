@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - When every call in the selected window is from a hook source, `report` prints latency as `n/a (hook mode)` and replaces the top-tools `p50` column with `avg tok`.
+- Human `report` timestamps use the process local timezone in `YYYY-MM-DD HH:MM:SS` form. Ledger JSONL and `--json` stay ISO UTC.
+- When the selected window has no session records, `report` counts distinct `sessionId` values from `tool_call` records.
+- Context Load `heaviest calls` skips `tool_call` rows with `resultBytes` 0.
 
 ## [0.2.0] - 2027-01-01
 
