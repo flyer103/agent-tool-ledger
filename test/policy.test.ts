@@ -107,5 +107,12 @@ test("ask, secretAction, and failClosed parse", () => {
   });
   assert.equal(policy.secretAction, "deny");
   assert.equal(policy.failClosed, true);
+  assert.equal(policy.recordMatchedArgs, false);
   assert.equal(evaluatePolicy(policy, { server: "claude-code", tool: "Write", arguments: {} }).action, "ask");
+});
+
+test("recordMatchedArgs parses as a boolean and defaults to false", () => {
+  assert.equal(parsePolicy({ rules: [] }).recordMatchedArgs, false);
+  assert.equal(parsePolicy({ recordMatchedArgs: true, rules: [] }).recordMatchedArgs, true);
+  assert.throws(() => parsePolicy({ recordMatchedArgs: "yes", rules: [] }), /recordMatchedArgs must be a boolean/);
 });

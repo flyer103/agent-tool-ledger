@@ -26,6 +26,7 @@ export interface CompiledPolicy {
   defaultAction: Decision;
   secretAction: SecretAction;
   failClosed: boolean;
+  recordMatchedArgs: boolean;
   rules: CompiledRule[];
 }
 
@@ -70,7 +71,7 @@ export const STARTER_POLICY = {
 } as const;
 
 export function allowAllPolicy(): CompiledPolicy {
-  return { defaultAction: "allow", secretAction: "warn", failClosed: false, rules: [] };
+  return { defaultAction: "allow", secretAction: "warn", failClosed: false, recordMatchedArgs: false, rules: [] };
 }
 
 export function globMatch(pattern: string, value: string): boolean {
@@ -129,6 +130,13 @@ export function parsePolicy(raw: unknown, source = "policy"): CompiledPolicy {
     }
     failClosed = obj.failClosed;
   }
+  let recordMatchedArgs = false;
+  if (obj.recordMatchedArgs !== undefined) {
+    if (typeof obj.recordMatchedArgs !== "boolean") {
+      throw new Error(`${source}: recordMatchedArgs must be a boolean`);
+    }
+    recordMatchedArgs = obj.recordMatchedArgs;
+  }
   if (obj.rules !== undefined && !Array.isArray(obj.rules)) {
     throw new Error(`${source}: rules must be an array`);
   }
@@ -170,7 +178,7 @@ export function parsePolicy(raw: unknown, source = "policy"): CompiledPolicy {
     if (reason !== undefined) compiled.reason = reason;
     rules.push(compiled);
   }
-  return { defaultAction, secretAction, failClosed, rules };
+  return { defaultAction, secretAction, failClosed, recordMatchedArgs, rules };
 }
 
 export async function loadPolicyFile(path: string): Promise<CompiledPolicy> {

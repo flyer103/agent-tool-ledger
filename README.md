@@ -21,10 +21,13 @@ Call Summary
   top tools
   tool                         calls     p50  err deny
   mock/dangerous_tool              2     n/a    0    2
-  mock/secret_tool                 2     1ms    0    0
-  mock/used_tool                   2     0ms    0    0
+  mock/secret_tool                 2     0ms    0    0
+  mock/used_tool                   2     1ms    0    0
   mock/error_tool                  1     1ms    1    0
   mock/warn_tool                   1     0ms    0    0
+
+  sources
+  wrap                             8
 
 Secret Leak Findings
   direction rule                 preview                tool
@@ -32,6 +35,31 @@ Secret Leak Findings
   result    github_token         ghp_****9f2a           mock/secret_tool
   arg       aws_access_key_id    AKIA****MPLE           mock/used_tool
   result    github_token         ghp_****9f2a           mock/secret_tool redacted
+
+Matched Calls
+  decision tool                         preview
+  deny     mock/dangerous_tool
+  warn     mock/warn_tool
+  deny     mock/dangerous_tool
+
+Context Load
+  results   695 bytes   174 tok
+  top tools
+  tool                         calls    total     avg     max
+  mock/dangerous_tool              2       60      30      30
+  mock/secret_tool                 2       47      24      26
+  mock/used_tool                   2       34      17      17
+  mock/error_tool                  1       18      18      18
+  mock/warn_tool                   1       17      17      17
+  sessions
+  7e7f94b3-f647-4b67-a15f-9...      108 tok
+  bde2b5c8-ce8e-490c-b4cd-c...       68 tok
+  heaviest calls
+  2026-12-29 10:31:09  7e7f94b3-f647-4b67-a15f-966838bb2f87  mock/dangerous_tool  30 tok
+  2026-12-29 10:31:09  bde2b5c8-ce8e-490c-b4cd-c68cef5041d4  mock/dangerous_tool  30 tok
+  2026-12-29 10:31:09  7e7f94b3-f647-4b67-a15f-966838bb2f87  mock/secret_tool  26 tok
+  2026-12-29 10:31:09  bde2b5c8-ce8e-490c-b4cd-c68cef5041d4  mock/secret_tool  21 tok
+  2026-12-29 10:31:09  7e7f94b3-f647-4b67-a15f-966838bb2f87  mock/error_tool  18 tok
 
 Context Budget
   mock  9 tools  762 tok/turn  reclaim 644 tok/turn
@@ -171,7 +199,7 @@ Omit `--dialect` to detect Codex from `turn_id` or `"transcript_path": null`. Ot
 
 On `PreToolUse`, a matching `deny` rule, or a secret in the tool input when `secretAction` is `deny` or `ask`, blocks the call. A matching `warn` rule, or a secret in the tool input when `secretAction` is `warn`, is allowed and written to the ledger as `decision: "warn"`. Claude Code `ask` returns `permissionDecision: "ask"`. Codex has no ask path, so ask becomes deny and the reason says so. On `PostToolUse`, the hook records duration and secret findings. `report` counts a warned call once when both `PreToolUse` and `PostToolUse` carry the same `tool_use_id`. `--redact-secrets` asks the host to replace secrets in the tool result.
 
-Hook-mode `durationMs` is `0` when the host does not send a duration. Claude Code documents `duration_ms` as optional on `PostToolUse`, and the dsh Claude Code and Codex bridges build `PostToolUse` payloads without that field. Latency in `report` is therefore only meaningful for `wrap`.
+Hook-mode `durationMs` is `0` when the host does not send a duration. Claude Code documents `duration_ms` as optional on `PostToolUse`, and the dsh Claude Code and Codex bridges build `PostToolUse` payloads without that field. When every call in the selected window is from a hook source, `report` prints latency as `n/a (hook mode)` and shows average result tokens in the top-tools table.
 
 Malformed stdin, an unreadable policy, or a ledger write failure is logged to stderr and exits 0, so the host agent keeps running. Set `"failClosed": true` in the policy to deny instead. A `hook` argument or usage error prints the message to stderr and exits 1, which Claude Code and Codex treat as a non-blocking hook error; exit 2 would block the tool call.
 
@@ -356,7 +384,7 @@ agent-tool-ledger init [--out <path>] [--force]
 
 Rules are evaluated in order. The first match wins. `server` and `tool` are exact strings or globs (`fs_*`, `*_delete`). `argPatterns` are regular expressions matched against the serialized tool arguments; any one pattern is enough. Actions are `allow`, `deny`, `warn`, and `ask`.
 
-Optional policy fields: `secretAction` (`allow`, `warn`, `deny`, or `ask`; default `warn`) decides what a secret finding does, and `failClosed` (default `false`) makes hook observation failures deny instead of exiting 0.
+Optional policy fields: `secretAction` (`allow`, `warn`, `deny`, or `ask`; default `warn`) decides what a secret finding does, `failClosed` (default `false`) makes hook observation failures deny instead of exiting 0, and `recordMatchedArgs` (default `false`) stores a masked, truncated `argPreview` on a `tool_call` whose decision is not `allow` or that has secret findings.
 
 On `deny`, the request is not forwarded. The client receives a JSON-RPC result with `isError: true` and a message of the form `Blocked by agent-tool-ledger policy (<rule>): <reason>`.
 
@@ -364,7 +392,9 @@ On `deny`, the request is not forwarded. The client receives a JSON-RPC result w
 
 Each ledger line is a versioned JSON object: `session_start`, `tools_catalog`, `tool_call`, or `session_end`. Records may include `source` (`wrap`, `hook:claude-code`, or `hook:codex`).
 
-A `tool_call` stores the timestamp, session, server, tool, decision, optional matched rule, duration, argument and result sizes, error flag, and secret findings. Findings keep a rule id, direction (`arg` or `result`), and a masked preview such as `ghp_****9f2a`. Raw secrets and raw arguments are not written.
+A `tool_call` stores the timestamp, session, server, tool, decision, optional matched rule, duration, argument and result sizes, error flag, and secret findings. Findings keep a rule id, direction (`arg` or `result`), and a masked preview such as `ghp_****9f2a`. Raw secrets and raw arguments are not written unless `recordMatchedArgs` is enabled; then a matched call stores only a masked, truncated `argPreview` of the tool input (JSON-serialized, secret-scanner matches replaced by their masked previews, whitespace collapsed, at most 160 characters). Plain allowed calls never get that field.
+
+When the selected window has `tool_call` records, `report` prints a `Context Load` section from `resultBytes`: total result bytes and estimated tokens (`ceil(bytes / 4)`), the top 10 tools by total estimated tokens, the top 5 sessions, and the 5 heaviest single calls with a result (`resultBytes` > 0). Human timestamps use the process local timezone. If the window has no session records, the header counts distinct `sessionId` values from `tool_call` records. The catalog-based `Context Budget` section is unchanged.
 
 `--redact-secrets` replaces matched secrets in inbound `tools/call` results with `[REDACTED:<ruleId>]` before the client sees them, and marks those findings as redacted.
 
@@ -375,7 +405,7 @@ On each completed `tools/list`, the ledger stores a catalog snapshot: tool name,
 - It is not an LLM gateway. Model traffic never passes through it.
 - It is not a sandbox. The upstream server still runs with your user permissions. Policy can refuse a call; it cannot contain the process.
 - It does not phone home. There is no cloud telemetry.
-- It does not store raw tool arguments or raw secrets.
+- It does not store raw tool arguments or raw secrets. With `recordMatchedArgs`, matched calls keep only a masked, truncated argument preview.
 - It does not rewrite the MCP handshake or hide protocol fields.
 
 ## Hosted / Team

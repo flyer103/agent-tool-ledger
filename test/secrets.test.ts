@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { detectSecrets, inspectValue, redactText, redactValue } from "../src/secrets.js";
+import {
+  ARG_PREVIEW_MAX_CHARS,
+  detectSecrets,
+  inspectValue,
+  matchedArgPreview,
+  redactText,
+  redactValue,
+} from "../src/secrets.js";
 
 // Assemble credential-shaped fixtures at runtime so the repository never stores a contiguous secret.
 const GITHUB = `ghp_${"a".repeat(32)}9f2a`;
@@ -97,6 +104,19 @@ test("redaction replaces secrets and masked previews are not themselves secrets"
     assert.deepEqual(detectSecrets(hit.preview), []);
   }
   assert.deepEqual(detectSecrets(`${["-----BEGIN", "PRIVATE KEY-----"].join(" ")}…`), []);
+});
+
+test("matchedArgPreview masks secrets, collapses whitespace, and truncates", () => {
+  const preview = matchedArgPreview({ command: `echo   ${GITHUB}\nnext` });
+  assert.equal(preview.includes(GITHUB), false);
+  assert.match(preview, /ghp_\*\*\*\*9f2a/);
+  assert.equal(preview.includes("\n"), false);
+  assert.equal(preview.includes("   "), false);
+  assert.match(preview, /echo ghp_\*\*\*\*9f2a\\nnext/);
+
+  const long = matchedArgPreview({ command: "x".repeat(400) });
+  assert.equal(long.length, ARG_PREVIEW_MAX_CHARS);
+  assert.equal(long.endsWith("..."), true);
 });
 
 test("inspectValue walks nested tool arguments and results", () => {
