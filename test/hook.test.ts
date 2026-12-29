@@ -178,6 +178,100 @@ test("codex degrades an ask policy to deny", async () => {
   assert.match(cxOut.reason, /ask degraded to deny/);
 });
 
+test("PreToolUse warn writes a ledger line for a policy rule and for secretAction warn", async () => {
+  const warnPolicy = parsePolicy({
+    defaultAction: "allow",
+    rules: [{ id: "warn-rm", tool: "Bash", argPatterns: ["rm -rf"], action: "warn", reason: "destructive" }],
+  });
+  const warnLedger = new MemoryLedger();
+  const warnPre = { ...CC_PRE, tool_input: { command: "rm -rf /tmp/x" }, tool_use_id: "toolu_01WARN" };
+  const warned = await handleHookEvent(JSON.stringify(warnPre), {
+    policy: warnPolicy,
+    ledger: warnLedger,
+    redactSecrets: false,
+  });
+  assert.equal(warned.exitCode, 0);
+  assert.equal(warned.stdout, "");
+  const warnCalls = warnLedger.records.filter((record) => record.type === "tool_call");
+  assert.equal(warnCalls.length, 1);
+  assert.equal(warnCalls[0]?.type === "tool_call" ? warnCalls[0].decision : "", "warn");
+  assert.equal(warnCalls[0]?.type === "tool_call" ? warnCalls[0].matchedRule : "", "warn-rm");
+
+  const secretPolicy = parsePolicy({ defaultAction: "allow", secretAction: "warn", rules: [] });
+  const secretLedger = new MemoryLedger();
+  const secretPre = {
+    ...CC_PRE,
+    tool_input: { command: `echo ${GITHUB}` },
+    tool_use_id: "toolu_01SECWARN",
+  };
+  await handleHookEvent(JSON.stringify(secretPre), {
+    policy: secretPolicy,
+    ledger: secretLedger,
+    redactSecrets: false,
+  });
+  const secretCalls = secretLedger.records.filter((record) => record.type === "tool_call");
+  assert.equal(secretCalls.length, 1);
+  assert.equal(secretCalls[0]?.type === "tool_call" ? secretCalls[0].decision : "", "warn");
+  assert.equal(JSON.stringify(secretLedger.records).includes(GITHUB), false);
+});
+
+test("cli hook warn then PostToolUse reports warned 1 and counts the call once", { timeout: 15_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "atl-hook-warn-"));
+  const ledger = join(dir, "ledger.jsonl");
+  const policy = join(dir, "policy.json");
+  await writeFile(
+    policy,
+    `${JSON.stringify({
+      defaultAction: "allow",
+      rules: [{ id: "warn-rm", tool: "Bash", argPatterns: ["rm -rf"], action: "warn", reason: "destructive" }],
+    })}\n`,
+    "utf8",
+  );
+
+  const pre = {
+    session_id: "cc-sess",
+    transcript_path: "/tmp/transcript.jsonl",
+    cwd: "/tmp/project",
+    hook_event_name: "PreToolUse",
+    tool_name: "Bash",
+    tool_input: { command: "rm -rf /tmp/x" },
+    tool_use_id: "toolu_01WARN",
+  };
+  const post = {
+    ...pre,
+    hook_event_name: "PostToolUse",
+    tool_response: { stdout: "", stderr: "", interrupted: false, isImage: false },
+    duration_ms: 8,
+  };
+
+  const preResult = await runHook(`${JSON.stringify(pre)}\n`, ["--policy", policy, "--ledger", ledger]);
+  assert.equal(preResult.code, 0, preResult.stderr);
+  assert.equal(preResult.stdout, "");
+
+  const postResult = await runHook(`${JSON.stringify(post)}\n`, ["--policy", policy, "--ledger", ledger]);
+  assert.equal(postResult.code, 0, postResult.stderr);
+
+  const report = await new Promise<{ code: number | null; stdout: string }>((resolve, reject) => {
+    const child = spawn(process.execPath, [cli, "report", "--ledger", ledger, "--json"], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+    });
+    child.on("error", reject);
+    child.on("exit", (code) => resolve({ code, stdout }));
+  });
+  assert.equal(report.code, 0);
+  const parsed = JSON.parse(report.stdout) as {
+    summary: { total: number; warned: number; allowed: number; denied: number };
+  };
+  assert.equal(parsed.summary.warned, 1);
+  assert.equal(parsed.summary.total, 1);
+  assert.equal(parsed.summary.allowed, 0);
+  assert.equal(parsed.summary.denied, 0);
+});
+
 test("cli hook records PostToolUse and report shows hook sources", { timeout: 15_000 }, async () => {
   const dir = await mkdtemp(join(tmpdir(), "atl-hook-"));
   const ledger = join(dir, "ledger.jsonl");

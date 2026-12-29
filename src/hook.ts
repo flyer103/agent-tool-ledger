@@ -28,6 +28,7 @@ interface ParsedEvent {
   toolResponse: unknown;
   durationMs: number;
   isError: boolean;
+  toolUseId?: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -81,7 +82,7 @@ function parseEvent(payload: Record<string, unknown>, dialect: HookDialect): Par
   const isError =
     payload.is_error === true ||
     (isRecord(response) && (response.isError === true || response.is_error === true));
-  return {
+  const parsed: ParsedEvent = {
     dialect,
     event,
     sessionId,
@@ -91,6 +92,30 @@ function parseEvent(payload: Record<string, unknown>, dialect: HookDialect): Par
     durationMs,
     isError,
   };
+  const toolUseId = stringField(payload, "tool_use_id");
+  if (toolUseId !== undefined) parsed.toolUseId = toolUseId;
+  return parsed;
+}
+
+function preToolDecision(
+  policy: CompiledPolicy,
+  names: { server: string; tool: string },
+  toolInput: unknown,
+  argFindings: SecretFinding[],
+): PolicyDecision {
+  let decision = evaluatePolicy(policy, {
+    server: names.server,
+    tool: names.tool,
+    arguments: toolInput,
+  });
+  if (argFindings.length > 0 && policy.secretAction !== "allow") {
+    decision = moreRestrictive(decision, {
+      action: policy.secretAction,
+      matchedRule: "secret",
+      reason: secretBlockReason(argFindings, "input"),
+    });
+  }
+  return decision;
 }
 
 function preDenyStdout(dialect: HookDialect, reason: string): string {
@@ -175,6 +200,7 @@ function toolCallRecord(input: {
   isError: boolean;
   secretFindings: SecretFinding[];
   source: string;
+  toolUseId?: string;
 }): ToolCallRecord {
   const record: ToolCallRecord = {
     v: 1,
@@ -192,6 +218,7 @@ function toolCallRecord(input: {
     source: input.source,
   };
   if (input.matchedRule !== undefined) record.matchedRule = input.matchedRule;
+  if (input.toolUseId !== undefined) record.toolUseId = input.toolUseId;
   return record;
 }
 
@@ -284,18 +311,7 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
   const argFindings = findingsOf(event.toolInput, "arg");
 
   if (event.event === "PreToolUse") {
-    let decision = evaluatePolicy(opts.policy, {
-      server: names.server,
-      tool: names.tool,
-      arguments: event.toolInput,
-    });
-    if (argFindings.length > 0 && opts.policy.secretAction !== "allow" && opts.policy.secretAction !== "warn") {
-      decision = moreRestrictive(decision, {
-        action: opts.policy.secretAction,
-        matchedRule: "secret",
-        reason: secretBlockReason(argFindings, "input"),
-      });
-    }
+    const decision = preToolDecision(opts.policy, names, event.toolInput, argFindings);
 
     if (decision.action === "deny" || (decision.action === "ask" && dialect === "codex")) {
       const reason =
@@ -317,6 +333,7 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
           isError: true,
           secretFindings: argFindings,
           source,
+          toolUseId: event.toolUseId,
         }),
         log,
       );
@@ -334,6 +351,28 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
     }
 
     if (decision.action === "warn") {
+      const wrote = await writeRecord(
+        opts.ledger,
+        toolCallRecord({
+          now: now(),
+          sessionId: event.sessionId,
+          server: names.server,
+          tool: names.tool,
+          decision: "warn",
+          matchedRule: decision.matchedRule,
+          durationMs: 0,
+          argBytes: byteLength(event.toolInput),
+          resultBytes: 0,
+          isError: false,
+          secretFindings: argFindings,
+          source,
+          toolUseId: event.toolUseId,
+        }),
+        log,
+      );
+      if (!wrote && failClosed) {
+        return fail("ledger write failed", dialect, "PreToolUse");
+      }
       log(`warn ${names.tool} rule=${decision.matchedRule ?? "default"} ${decision.reason ?? ""}`.trim());
     }
     for (const finding of argFindings) {
@@ -355,29 +394,33 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
     }
   }
 
-  const policyDecision = evaluatePolicy(opts.policy, {
-    server: names.server,
-    tool: names.tool,
-    arguments: event.toolInput,
-  });
-  const wrote = await writeRecord(
-    opts.ledger,
-    toolCallRecord({
-      now: now(),
-      sessionId: event.sessionId,
-      server: names.server,
-      tool: names.tool,
-      decision: policyDecision.action === "deny" || policyDecision.action === "ask" ? "allow" : policyDecision.action,
-      matchedRule: policyDecision.matchedRule,
-      durationMs: event.durationMs,
-      argBytes: byteLength(event.toolInput),
-      resultBytes: byteLength(outboundResponse),
-      isError: event.isError,
-      secretFindings,
-      source,
-    }),
-    log,
-  );
+  const preDecision = preToolDecision(opts.policy, names, event.toolInput, argFindings);
+  const recordedDecision =
+    preDecision.action === "deny" || preDecision.action === "ask" ? "allow" : preDecision.action;
+  // Without tool_use_id, report cannot collapse the PreToolUse warn line with
+  // this completion, so skip the second write and keep the call counted once.
+  const skipDuplicateWarn = recordedDecision === "warn" && event.toolUseId === undefined;
+  const wrote = skipDuplicateWarn
+    ? true
+    : await writeRecord(
+        opts.ledger,
+        toolCallRecord({
+          now: now(),
+          sessionId: event.sessionId,
+          server: names.server,
+          tool: names.tool,
+          decision: recordedDecision,
+          matchedRule: preDecision.matchedRule,
+          durationMs: event.durationMs,
+          argBytes: byteLength(event.toolInput),
+          resultBytes: byteLength(outboundResponse),
+          isError: event.isError,
+          secretFindings,
+          source,
+          toolUseId: event.toolUseId,
+        }),
+        log,
+      );
   if (!wrote && failClosed) {
     return fail("ledger write failed", dialect, "PostToolUse");
   }

@@ -123,6 +123,36 @@ test("report aggregates calls, secrets, unused tools, and bloated schemas", () =
   assert.match(text, /reclaim 620 tok\/turn/);
 });
 
+test("hook PreToolUse warn and PostToolUse for the same toolUseId count as one call", () => {
+  const records: LedgerRecord[] = [
+    call({
+      tool: "Bash",
+      ts: "2026-12-28T10:00:01.000Z",
+      server: "claude-code",
+      decision: "warn",
+      durationMs: 0,
+      resultBytes: 0,
+      source: "hook:claude-code",
+      toolUseId: "toolu_01WARN",
+      matchedRule: "warn-rm",
+    }),
+    call({
+      tool: "Bash",
+      ts: "2026-12-28T10:00:02.000Z",
+      server: "claude-code",
+      decision: "warn",
+      durationMs: 8,
+      source: "hook:claude-code",
+      toolUseId: "toolu_01WARN",
+      matchedRule: "warn-rm",
+    }),
+  ];
+  const report = buildReport(records);
+  assert.equal(report.summary.total, 1);
+  assert.equal(report.summary.warned, 1);
+  assert.equal(report.summary.latencyMs.p50, 8);
+});
+
 test("latest catalog per server wins and server filter applies", () => {
   const older: ToolsCatalogRecord = {
     v: 1,
