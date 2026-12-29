@@ -83,6 +83,30 @@ function isToolCall(record: LedgerRecord): record is ToolCallRecord {
   return record.type === "tool_call";
 }
 
+/**
+ * Hook PreToolUse warn writes a ledger line, then PostToolUse writes the
+ * completion for the same `toolUseId`. Count that call once, keeping the
+ * later completion so duration and result findings survive.
+ */
+function collapseHookCalls(calls: ToolCallRecord[]): ToolCallRecord[] {
+  const indexByKey = new Map<string, number>();
+  const collapsed: ToolCallRecord[] = [];
+  for (const call of calls) {
+    const source = call.source ?? "wrap";
+    if (call.toolUseId !== undefined && source.startsWith("hook:")) {
+      const key = `${source}\0${call.sessionId}\0${call.toolUseId}`;
+      const existing = indexByKey.get(key);
+      if (existing !== undefined) {
+        collapsed[existing] = call;
+        continue;
+      }
+      indexByKey.set(key, collapsed.length);
+    }
+    collapsed.push(call);
+  }
+  return collapsed;
+}
+
 function isCatalog(record: LedgerRecord): record is ToolsCatalogRecord {
   return record.type === "tools_catalog";
 }
@@ -95,7 +119,7 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
     ...(filter.server !== undefined ? { server: filter.server } : {}),
   });
 
-  const calls = filtered.filter(isToolCall);
+  const calls = collapseHookCalls(filtered.filter(isToolCall));
   const forwarded = calls.filter((call) => call.decision !== "deny");
 
   const allowed = calls.filter((call) => call.decision === "allow").length;

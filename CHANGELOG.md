@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2027-01-01
+
+First npm release. 0.1.0 was tagged on GitHub but never published to npm.
+
 ### Added
 
 - `agent-tool-ledger hook` reads one Claude Code or Codex hook event on stdin, applies the existing policy and secret scanner, and appends ledger records tagged `hook:claude-code` or `hook:codex`.
@@ -17,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Hook docs use `$HOME/.agent-tool-ledger/policy.json` in user-level Claude Code, Codex, and dsh configs. Project-relative policy paths stay limited to project-level configs. The dsh example uses an absolute `configPath`, records the confirmed `dsh plugin` install commands, and notes that dsh does not apply `updatedToolOutput` and that hook `durationMs` is `0` when the host omits a duration.
+
+### Fixed
+
+- Hook `PreToolUse` now writes a `tool_call` ledger line with decision `warn` for a matching warn rule or for `secretAction: warn` with an argument finding. `report` counts that call once when the matching `PostToolUse` arrives.
 
 ## [0.1.0] - 2026-12-28
 
@@ -30,4 +38,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `report` (human and `--json`), `init`, `--help`, and `--version`.
 - MIT license. Zero runtime dependencies.
 
+[0.2.0]: https://github.com/flyer103/agent-tool-ledger/releases/tag/v0.2.0
 [0.1.0]: https://github.com/flyer103/agent-tool-ledger/releases/tag/v0.1.0

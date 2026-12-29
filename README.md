@@ -3,7 +3,7 @@
 Local stdio MCP proxy that audits every tool call, enforces a JSON policy, flags leaked secrets, and shows which tool schemas are wasting context.
 
 ```
-agent-tool-ledger 0.1.0
+agent-tool-ledger 0.2.0
 
 window:   all time
 server:   all
@@ -59,7 +59,7 @@ Point your MCP client at `agent-tool-ledger wrap` and leave the upstream server 
 Requires Node.js 20 or newer. There are no runtime dependencies.
 
 ```bash
-npm install -g agent-tool-ledger
+npm i -g agent-tool-ledger
 agent-tool-ledger --version
 ```
 
@@ -169,7 +169,7 @@ agent-tool-ledger hook --policy "$HOME/.agent-tool-ledger/policy.json" --ledger 
 
 Omit `--dialect` to detect Codex from `turn_id` or `"transcript_path": null`. Otherwise the payload is treated as Claude Code. Pass `--dialect claude-code` or `--dialect codex` to force a host.
 
-On `PreToolUse`, a matching `deny` rule, or a secret in the tool input when `secretAction` is `deny` or `ask`, blocks the call. Claude Code `ask` returns `permissionDecision: "ask"`. Codex has no ask path, so ask becomes deny and the reason says so. On `PostToolUse`, the hook records duration and secret findings. `--redact-secrets` asks the host to replace secrets in the tool result.
+On `PreToolUse`, a matching `deny` rule, or a secret in the tool input when `secretAction` is `deny` or `ask`, blocks the call. A matching `warn` rule, or a secret in the tool input when `secretAction` is `warn`, is allowed and written to the ledger as `decision: "warn"`. Claude Code `ask` returns `permissionDecision: "ask"`. Codex has no ask path, so ask becomes deny and the reason says so. On `PostToolUse`, the hook records duration and secret findings. `report` counts a warned call once when both `PreToolUse` and `PostToolUse` carry the same `tool_use_id`. `--redact-secrets` asks the host to replace secrets in the tool result.
 
 Hook-mode `durationMs` is `0` when the host does not send a duration. Claude Code documents `duration_ms` as optional on `PostToolUse`, and the dsh Claude Code and Codex bridges build `PostToolUse` payloads without that field. Latency in `report` is therefore only meaningful for `wrap`.
 
@@ -287,7 +287,7 @@ The package README documents this composition row. Replace the example path with
 Confirmed install commands from the deepseek-harness repo:
 
 - Web profile: `dsh plugin --profile web add @deepseek-ai/dsh-hooks-claude-code @deepseek-ai/dsh-hook-protocol`. Profiles do not install peer packages automatically. The CLI and Python runtime omit the hook bridges from their own dependencies.
-- Desktop profile: launch Desktop once to initialize `$DSH_HOME/profiles/desktop`, fully quit the app, then run the Desktop-installed `dsh plugin --profile desktop add <package>`. Reopen Desktop afterward. npm-installed `dsh` cannot change the Desktop profile. The Desktop README shows `add <package>` and does not name the hook-bridge packages.
+- Desktop profile: launch Desktop once to initialize `$DSH_HOME/profiles/desktop`, fully quit the app, then run the Desktop-installed `dsh plugin --profile desktop add <package>`. Reopen Desktop afterward. npm-installed `dsh` cannot change the Desktop profile. The Desktop README shows `add <package>` and does not name the hook-bridge packages. Add `@deepseek-ai/dsh-hook-protocol` together with `@deepseek-ai/dsh-hooks-claude-code`, using the same version as dsh (for example `0.4.0-rc.1`). Profiles do not install peer packages, and without `@deepseek-ai/dsh-hook-protocol` the bridge silently does not load (observed on a real dsh `0.4.0-rc.1` Desktop).
 
 Installing a package does not mount it. The deepseek-harness docs checked for this README do not publish a complete copy-paste profile patch or Plugins-page sequence that mounts `@deepseek-ai/dsh-hooks-claude-code` after that install. The composition row above is the mount shape in the package README. The remaining profile mount steps could not be confirmed from that repo, so they are omitted here.
 

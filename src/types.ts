@@ -62,6 +62,8 @@ export interface ToolCallRecord {
   isError: boolean;
   secretFindings: SecretFinding[];
   source?: string;
+  /** Host tool-call id (`tool_use_id`) when the hook payload includes one. */
+  toolUseId?: string;
 }
 
 export interface SessionEndRecord {
