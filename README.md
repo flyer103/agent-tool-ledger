@@ -173,7 +173,7 @@ On `PreToolUse`, a matching `deny` rule, or a secret in the tool input when `sec
 
 Hook-mode `durationMs` is `0` when the host does not send a duration. Claude Code documents `duration_ms` as optional on `PostToolUse`, and the dsh Claude Code and Codex bridges build `PostToolUse` payloads without that field. Latency in `report` is therefore only meaningful for `wrap`.
 
-Malformed stdin, an unreadable policy, or a ledger write failure is logged to stderr and exits 0, so the host agent keeps running. Set `"failClosed": true` in the policy to deny instead.
+Malformed stdin, an unreadable policy, or a ledger write failure is logged to stderr and exits 0, so the host agent keeps running. Set `"failClosed": true` in the policy to deny instead. A `hook` argument or usage error prints the message to stderr and exits 1, which Claude Code and Codex treat as a non-blocking hook error; exit 2 would block the tool call.
 
 Hook ledger lines carry `"source": "hook:claude-code"` or `"source": "hook:codex"`. MCP `wrap` lines carry `"source": "wrap"`. `report` prints those counts.
 
