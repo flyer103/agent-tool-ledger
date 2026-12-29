@@ -7,18 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- `hook --host <name>` records built-in tools under that server label. The default remains the dialect name. `mcp__<server>__<tool>` names still use the MCP server, and `source` stays `hook:<dialect>`. `--host` must be a non-empty name with no whitespace.
-
-### Changed
-
-- README documents the dsh Desktop hook setup verified on dsh `0.4.0-rc.1` on macOS on 2026-12-29: home policy, absolute-path `dsh-hooks.json` with `--host dsh`, the required `dsh-hook-protocol` peer, the `cordis.patch.yml` mount plus sandbox writable root, and quit-and-reopen verification. The notes that dsh does not apply `updatedToolOutput` and that hook `durationMs` is `0` remain.
-
-### Fixed
-
-- `hook` argument and usage errors now exit 1 instead of 2. Claude Code and Codex treat exit 2 as BLOCK, so a typo such as a bad `--dialect` or `--host` no longer denies every tool call. `wrap`, `report`, and `init` usage errors still exit 2.
-
 ## [0.2.0] - 2027-01-01
 
 First npm release. 0.1.0 was tagged on GitHub but never published to npm.
@@ -29,14 +17,17 @@ First npm release. 0.1.0 was tagged on GitHub but never published to npm.
 - Dialect auto-detect from `turn_id` or a null `transcript_path`, with `--dialect claude-code|codex` to force a host.
 - Policy `ask` (Claude Code permission prompt; Codex and `wrap` degrade ask to deny), `secretAction`, and `failClosed`.
 - `report` prints per-source call counts so hook traffic is visible next to MCP `wrap` sessions.
+- `hook --host <name>` records built-in tools under that server label. The default remains the dialect name. `mcp__<server>__<tool>` names still use the MCP server, and `source` stays `hook:<dialect>`. `--host` must be a non-empty name with no whitespace.
 
 ### Changed
 
 - Hook docs use `$HOME/.agent-tool-ledger/policy.json` in user-level Claude Code, Codex, and dsh configs. Project-relative policy paths stay limited to project-level configs. The dsh example uses an absolute `configPath`, records the confirmed `dsh plugin` install commands, and notes that dsh does not apply `updatedToolOutput` and that hook `durationMs` is `0` when the host omits a duration.
+- README documents the dsh Desktop hook setup verified on dsh `0.4.0-rc.1` on macOS on 2026-12-29: home policy, absolute-path `dsh-hooks.json` with `--host dsh`, the required `dsh-hook-protocol` peer, the `cordis.patch.yml` mount plus sandbox writable root, and quit-and-reopen verification. The notes that dsh does not apply `updatedToolOutput` and that hook `durationMs` is `0` remain.
 
 ### Fixed
 
 - Hook `PreToolUse` now writes a `tool_call` ledger line with decision `warn` for a matching warn rule or for `secretAction: warn` with an argument finding. `report` counts that call once when the matching `PostToolUse` arrives.
+- `hook` argument and usage errors now exit 1 instead of 2. Claude Code and Codex treat exit 2 as BLOCK, so a typo such as a bad `--dialect` or `--host` no longer denies every tool call. `wrap`, `report`, and `init` usage errors still exit 2.
 
 ## [0.1.0] - 2026-12-28
 
