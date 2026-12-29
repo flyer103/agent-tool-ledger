@@ -245,53 +245,75 @@ A trusted project's `.codex/hooks.json` can use `--policy ./agent-tool-ledger.po
 
 ### DeepSeek Harness (dsh)
 
-dsh can run an unmodified Claude Code `hooks.json` through `@deepseek-ai/dsh-hooks-claude-code`. The bridge reads `configPath` once at process start. A relative `configPath` resolves against the directory that launched the dsh process. The Desktop README does not document a stable launch directory for that process, so use an absolute path.
+This Desktop setup was verified end to end on dsh `0.4.0-rc.1` Desktop on macOS on 2026-12-29. dsh runs an unmodified Claude Code `hooks.json` through `@deepseek-ai/dsh-hooks-claude-code`. The bridge reads `configPath` once at process start.
 
-The package README documents this composition row. Replace the example path with the absolute path of your hooks file:
+1. Install `agent-tool-ledger` globally and create the policy:
 
-```yaml
-- name: '@deepseek-ai/dsh-hooks-claude-code'
-  config:
-    configPath: /Users/me/.claude/hooks.json
-```
+   ```bash
+   npm i -g agent-tool-ledger
+   agent-tool-ledger init --out "$HOME/.agent-tool-ledger/policy.json"
+   ```
 
-`$HOME/.claude/hooks.json`:
+2. Write `$HOME/.agent-tool-ledger/dsh-hooks.json` in Claude Code hooks format. Omit `matcher` so the hooks apply to every tool. Use absolute paths. If the Desktop app's `PATH` may not contain `node`, use `/abs/path/to/node /abs/path/to/agent-tool-ledger/dist/cli.js hook ...` instead of `agent-tool-ledger hook ...`.
 
-```json
-{
-  "hooks": {
-    "PreToolUse": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "agent-tool-ledger hook --dialect claude-code --policy \"$HOME/.agent-tool-ledger/policy.json\""
-          }
-        ]
-      }
-    ],
-    "PostToolUse": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "agent-tool-ledger hook --dialect claude-code --policy \"$HOME/.agent-tool-ledger/policy.json\""
-          }
-        ]
-      }
-    ]
-  }
-}
-```
+   ```json
+   {
+     "hooks": {
+       "PreToolUse": [
+         {
+           "hooks": [
+             {
+               "type": "command",
+               "command": "agent-tool-ledger hook --dialect claude-code --policy /Users/me/.agent-tool-ledger/policy.json",
+               "timeout": 10
+             }
+           ]
+         }
+       ],
+       "PostToolUse": [
+         {
+           "hooks": [
+             {
+               "type": "command",
+               "command": "agent-tool-ledger hook --dialect claude-code --policy /Users/me/.agent-tool-ledger/policy.json",
+               "timeout": 10
+             }
+           ]
+         }
+       ]
+     }
+   }
+   ```
 
-Confirmed install commands from the deepseek-harness repo:
+3. Install the bridge and its required peer. This worked while Desktop was running. Without `@deepseek-ai/dsh-hook-protocol` the bridge did not load.
 
-- Web profile: `dsh plugin --profile web add @deepseek-ai/dsh-hooks-claude-code @deepseek-ai/dsh-hook-protocol`. Profiles do not install peer packages automatically. The CLI and Python runtime omit the hook bridges from their own dependencies.
-- Desktop profile: launch Desktop once to initialize `$DSH_HOME/profiles/desktop`, fully quit the app, then run the Desktop-installed `dsh plugin --profile desktop add <package>`. Reopen Desktop afterward. npm-installed `dsh` cannot change the Desktop profile. The Desktop README shows `add <package>` and does not name the hook-bridge packages. Add `@deepseek-ai/dsh-hook-protocol` together with `@deepseek-ai/dsh-hooks-claude-code`, using the same version as dsh (for example `0.4.0-rc.1`). Profiles do not install peer packages, and without `@deepseek-ai/dsh-hook-protocol` the bridge silently does not load (observed on a real dsh `0.4.0-rc.1` Desktop).
+   ```bash
+   dsh plugin --profile desktop add @deepseek-ai/dsh-hooks-claude-code@<dsh version> @deepseek-ai/dsh-hook-protocol@<dsh version>
+   ```
 
-Installing a package does not mount it. The deepseek-harness docs checked for this README do not publish a complete copy-paste profile patch or Plugins-page sequence that mounts `@deepseek-ai/dsh-hooks-claude-code` after that install. The composition row above is the mount shape in the package README. The remaining profile mount steps could not be confirmed from that repo, so they are omitted here.
+4. Back up `$DSH_HOME/profiles/desktop/cordis.patch.yml`, then append. Replace `/Users/me` with your absolute home directory:
 
-The Claude Code bridge documents that `PostToolUse` `updatedToolOutput` is unsupported. On dsh, `--redact-secrets` therefore does not rewrite the tool result the model sees. A `decision: "block"` still reaches the model as post-tool feedback. The Codex bridge README documents post-tool blocking feedback and does not document output rewrite; treat dsh Codex redaction the same way unless that bridge later says it applies `updatedToolOutput`.
+   ```yaml
+   - insert:
+       - id: hooks-claude-code
+         name: '@deepseek-ai/dsh-hooks-claude-code'
+         config:
+           configPath: /Users/me/.agent-tool-ledger/dsh-hooks.json
+   - id: sandbox-policy
+     config:
+       mode: !!js process.env.DSH_PERMISSION_MODE ?? 'workspace-write'
+       workspaceRoot: !!js process.cwd()
+       additionalWritableRoots:
+         - /Users/me/.agent-tool-ledger
+   ```
+
+   The second row is required because dsh runs hook commands through its shell executor under the `workspace-write` sandbox even when the session preset is `danger-full-access`. Without that writable root, every ledger append fails with `EPERM` (hook stderr: `audit record dropped: EPERM`), while the hook still exits 0 and dsh keeps running. A patch replaces a row's whole config (no deep merge), so `mode` and `workspaceRoot` are copied from dsh-base. `additionalWritableRoots` must be a physical absolute directory that exists.
+
+5. Fully quit and reopen Desktop. Config is read at startup. Run any bash tool call in a new session, then `agent-tool-ledger report` should show `hook:claude-code` under sources. dsh session logs contain `hook/invoked` and `hook/result` events.
+
+The Claude Code bridge documents that `PostToolUse` `updatedToolOutput` is unsupported. On dsh, `--redact-secrets` therefore does not rewrite the tool result the model sees, so omit it from the dsh example. A `decision: "block"` still reaches the model as post-tool feedback. The Codex bridge README documents post-tool blocking feedback and does not document output rewrite; treat dsh Codex redaction the same way unless that bridge later says it applies `updatedToolOutput`.
+
+Hook `durationMs` is `0` on dsh because the Claude Code and Codex bridges build `PostToolUse` payloads without a duration.
 
 The same hook command works under `@deepseek-ai/dsh-hooks-codex` with a Codex `hooks.json` and `--dialect codex`. That bridge reduces every tool input to `{ "command": "..." }`, so argument regexes only see that field. Its `configPath` is also resolved against the process launch cwd, so use an absolute path there too.
 
