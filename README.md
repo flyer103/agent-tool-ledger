@@ -319,6 +319,8 @@ This Desktop setup was verified end to end on dsh `0.4.0-rc.1` Desktop on macOS 
    dsh plugin --profile desktop add @deepseek-ai/dsh-hooks-claude-code@<dsh version> @deepseek-ai/dsh-hook-protocol@<dsh version>
    ```
 
+   After every dsh upgrade, rerun this command with the new version, restart Desktop, and confirm a new call appears with `agent-tool-ledger report --since 1h`. The packages pin exact dsh versions, and dsh refuses to load a mismatched bridge, so recording and deny rules silently stop.
+
 4. Back up `$DSH_HOME/profiles/desktop/cordis.patch.yml`, then append. Replace `/Users/me` with your absolute home directory:
 
    ```yaml
