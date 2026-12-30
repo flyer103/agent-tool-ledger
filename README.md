@@ -319,7 +319,7 @@ This Desktop setup was verified end to end on dsh `0.4.0-rc.1` Desktop on macOS 
    dsh plugin --profile desktop add @deepseek-ai/dsh-hooks-claude-code@<dsh version> @deepseek-ai/dsh-hook-protocol@<dsh version>
    ```
 
-   After every dsh upgrade, rerun this command with the new version, restart Desktop, and confirm a new call appears (for example `agent-tool-ledger report --since 1h`). On real macOS installs, upgrading Desktop from `0.4.0-rc.1` to `0.4.1-alpha.1` left both bridge packages pinned at `0.4.0-rc.1`. Both packages pin their dsh peer dependencies to one exact version; dsh reported `Plugin @deepseek-ai/dsh-hooks-claude-code@0.4.0-rc.1 is incompatible with dsh 0.4.1-alpha.1` and `it stays installed but profile startup denies it until you grant an exemption for those exact versions.` dsh kept working normally while the ledger silently stopped recording, and deny rules would not apply either. End-to-end verification of this setup on `0.4.1-alpha.1` is still pending.
+   After every dsh upgrade, rerun this command with the new version, restart Desktop, and confirm a new call appears with `agent-tool-ledger report --since 1h`. The packages pin exact dsh versions, and dsh refuses to load a mismatched bridge, so recording and deny rules silently stop.
 
 4. Back up `$DSH_HOME/profiles/desktop/cordis.patch.yml`, then append. Replace `/Users/me` with your absolute home directory:
 
