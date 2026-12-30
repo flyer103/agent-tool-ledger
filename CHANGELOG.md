@@ -7,18 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- `report` prints a `Context Load` section (human and `--json`) from `tool_call` `resultBytes`: total result bytes and estimated tokens (`ceil(bytes / 4)`), per-tool calls / total / avg / max estimated tokens (top 10), per-session totals (top 5), and the 5 heaviest calls. The catalog-based `Context Budget` section is unchanged.
-- Policy field `recordMatchedArgs` (boolean, default `false`). When true, a `tool_call` whose decision is not `allow`, or that has secret findings, stores `argPreview`: JSON-serialized tool input with secret-scanner matches replaced by masked previews, whitespace collapsed, truncated to 160 characters. `report` lists warn/deny/ask rows and secret rows with that preview.
-
-### Changed
-
-- When every call in the selected window is from a hook source, `report` prints latency as `n/a (hook mode)` and replaces the top-tools `p50` column with `avg tok`.
-- Human `report` timestamps use the process local timezone in `YYYY-MM-DD HH:MM:SS` form. Ledger JSONL and `--json` stay ISO UTC.
-- When the selected window has no session records, `report` counts distinct `sessionId` values from `tool_call` records.
-- Context Load `heaviest calls` skips `tool_call` rows with `resultBytes` 0.
-
 ## [0.2.0] - 2027-01-01
 
 First npm release. 0.1.0 was tagged on GitHub but never published to npm.
@@ -30,11 +18,17 @@ First npm release. 0.1.0 was tagged on GitHub but never published to npm.
 - Policy `ask` (Claude Code permission prompt; Codex and `wrap` degrade ask to deny), `secretAction`, and `failClosed`.
 - `report` prints per-source call counts so hook traffic is visible next to MCP `wrap` sessions.
 - `hook --host <name>` records built-in tools under that server label. The default remains the dialect name. `mcp__<server>__<tool>` names still use the MCP server, and `source` stays `hook:<dialect>`. `--host` must be a non-empty name with no whitespace.
+- `report` prints a `Context Load` section (human and `--json`) from `tool_call` `resultBytes`: total result bytes and estimated tokens (`ceil(bytes / 4)`), per-tool calls / total / avg / max estimated tokens (top 10), per-session totals (top 5), and the 5 heaviest calls with a result (`resultBytes` > 0). The catalog-based `Context Budget` section is unchanged.
+- Policy field `recordMatchedArgs` (boolean, default `false`). When true, a `tool_call` whose decision is not `allow`, or that has secret findings, stores `argPreview`: JSON-serialized tool input with secret-scanner matches replaced by masked previews, whitespace collapsed, truncated to 160 characters. `report` lists warn/deny/ask rows and secret rows with that preview.
 
 ### Changed
 
 - Hook docs use `$HOME/.agent-tool-ledger/policy.json` in user-level Claude Code, Codex, and dsh configs. Project-relative policy paths stay limited to project-level configs. The dsh example uses an absolute `configPath`, records the confirmed `dsh plugin` install commands, and notes that dsh does not apply `updatedToolOutput` and that hook `durationMs` is `0` when the host omits a duration.
 - README documents the dsh Desktop hook setup verified on dsh `0.4.0-rc.1` on macOS on 2026-12-29: home policy, absolute-path `dsh-hooks.json` with `--host dsh`, the required `dsh-hook-protocol` peer, the `cordis.patch.yml` mount plus sandbox writable root, and quit-and-reopen verification. The notes that dsh does not apply `updatedToolOutput` and that hook `durationMs` is `0` remain.
+- When every call in the selected window is from a hook source, `report` prints latency as `n/a (hook mode)` and replaces the top-tools `p50` column with `avg tok`.
+- Human `report` timestamps use the process local timezone in `YYYY-MM-DD HH:MM:SS` form. Ledger JSONL and `--json` stay ISO UTC.
+- When the selected window has no session records, `report` counts distinct `sessionId` values from `tool_call` records.
+- README notes that after a dsh upgrade the bridge packages can stay pinned to the previous version, so step 3 must be rerun with the new version or the ledger can stop recording while dsh keeps working.
 
 ### Fixed
 
