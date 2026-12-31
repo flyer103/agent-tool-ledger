@@ -5,6 +5,7 @@ import type {
   Decision,
   DuplicateGroup,
   LedgerRecord,
+  PolicyErrorRecord,
   SecretFinding,
   ToolCallRecord,
   ToolsCatalogRecord,
@@ -114,6 +115,7 @@ export interface Report {
   matched: MatchedCallRow[];
   contextLoad: ContextLoad | null;
   context: ContextServer[];
+  policyErrors: string[];
 }
 
 /** Nearest-rank percentile. `p` is 0-100. */
@@ -157,6 +159,10 @@ function isCatalog(record: LedgerRecord): record is ToolsCatalogRecord {
   return record.type === "tools_catalog";
 }
 
+function isPolicyError(record: LedgerRecord): record is PolicyErrorRecord {
+  return record.type === "policy_error";
+}
+
 /** Same estimator as catalog token counts, applied to result bytes. */
 export function estTokensFromBytes(bytes: number): number {
   return Math.ceil(bytes / 4);
@@ -195,6 +201,15 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
     ...(sinceMs !== undefined ? { sinceMs } : {}),
     ...(filter.server !== undefined ? { server: filter.server } : {}),
   });
+
+  const policyErrors: string[] = [];
+  const seenPolicyErrors = new Set<string>();
+  for (const record of filtered) {
+    if (!isPolicyError(record)) continue;
+    if (seenPolicyErrors.has(record.message)) continue;
+    seenPolicyErrors.add(record.message);
+    policyErrors.push(record.message);
+  }
 
   const calls = collapseHookCalls(filtered.filter(isToolCall));
   const forwarded = calls.filter((call) => call.decision !== "deny");
@@ -404,6 +419,7 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
     matched,
     contextLoad,
     context,
+    policyErrors,
   };
 }
 
@@ -420,6 +436,10 @@ function ms(value: number | null): string {
 
 export function formatReport(report: Report, ledgerPath: string): string {
   const lines: string[] = [];
+  for (const message of report.policyErrors) {
+    lines.push(`⚠ policy invalid: ${message} — rules NOT enforced`);
+  }
+  if (report.policyErrors.length > 0) lines.push("");
   lines.push(`agent-tool-ledger ${report.version}`);
   lines.push("");
   lines.push(`window:   ${report.window.sinceLabel ? `last ${report.window.sinceLabel}` : "all time"}`);

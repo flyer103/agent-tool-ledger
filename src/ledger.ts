@@ -58,6 +58,9 @@ function isLedgerRecord(value: unknown): value is LedgerRecord {
   if (record.v !== 1) return false;
   if (typeof record.ts !== "string" || typeof record.sessionId !== "string") return false;
   if (typeof record.server !== "string") return false;
+  if (record.type === "policy_error") {
+    return typeof record.message === "string" && record.message.length > 0;
+  }
   return (
     record.type === "session_start" ||
     record.type === "tools_catalog" ||

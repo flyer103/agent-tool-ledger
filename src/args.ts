@@ -11,6 +11,7 @@ export interface WrapArgs {
 export interface ReportArgs {
   kind: "report";
   ledger?: string;
+  policy?: string;
   since?: string;
   server?: string;
   json: boolean;
@@ -128,6 +129,7 @@ function parseWrap(argv: string[]): ParsedArgs {
 
 function parseReport(argv: string[]): ParsedArgs {
   let ledger: string | undefined;
+  let policy: string | undefined;
   let since: string | undefined;
   let server: string | undefined;
   let json = false;
@@ -142,10 +144,11 @@ function parseReport(argv: string[]): ParsedArgs {
       i += 1;
       continue;
     }
-    if (arg === "--ledger" || arg === "--since" || arg === "--server") {
+    if (arg === "--ledger" || arg === "--policy" || arg === "--since" || arg === "--server") {
       const taken = takeValue(argv, i, arg);
       if ("kind" in taken) return taken;
       if (arg === "--ledger") ledger = taken.value;
+      if (arg === "--policy") policy = taken.value;
       if (arg === "--since") since = taken.value;
       if (arg === "--server") server = taken.value;
       i = taken.next + 1;
@@ -156,6 +159,7 @@ function parseReport(argv: string[]): ParsedArgs {
 
   const parsed: ReportArgs = { kind: "report", json };
   if (ledger !== undefined) parsed.ledger = ledger;
+  if (policy !== undefined) parsed.policy = policy;
   if (since !== undefined) parsed.since = since;
   if (server !== undefined) parsed.server = server;
   return parsed;

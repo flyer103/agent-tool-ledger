@@ -9,7 +9,14 @@ import { constants } from "node:fs";
 import { parseArgv, type HookArgs, type InitArgs, type ReportArgs, type WrapArgs } from "./args.js";
 import { handleHookEvent } from "./hook.js";
 import { openLedger, readLedger } from "./ledger.js";
-import { allowAllPolicy, loadPolicyFile, STARTER_POLICY, type CompiledPolicy } from "./policy.js";
+import {
+  allowAllPolicy,
+  isPolicyLoadFailure,
+  loadPolicyFile,
+  loadPolicyFileOrFailure,
+  STARTER_POLICY,
+  type CompiledPolicy,
+} from "./policy.js";
 import { ProxySession } from "./proxy.js";
 import { buildReport, formatReport } from "./report.js";
 import { VERSION } from "./version.js";
@@ -33,6 +40,7 @@ Wrap:
 
 Report:
   --ledger <path>      Ledger to read
+  --policy <path>      Policy JSON to validate (default: $AGENT_TOOL_LEDGER_POLICY)
   --since <duration>   Window such as 30m, 24h, 7d, 1w
   --server <name>      Only this server
   --json               Machine-readable JSON
@@ -107,7 +115,14 @@ function statusFromExit(code: number | null, signal: NodeJS.Signals | null, spaw
 async function runWrap(opts: WrapArgs): Promise<number> {
   const ledgerPath = resolveLedgerPath(opts.ledger);
   const policyPath = resolvePolicyPath(opts.policy);
-  const policy = policyPath !== undefined ? await loadPolicyFile(policyPath) : allowAllPolicy();
+  let policy: CompiledPolicy;
+  try {
+    policy = policyPath !== undefined ? await loadPolicyFile(policyPath) : allowAllPolicy();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`agent-tool-ledger: ${message}\n`);
+    return 1;
+  }
   const ledger = await openLedger(ledgerPath);
   const sessionId = randomUUID();
   const server = opts.name ?? basename(opts.command);
@@ -274,6 +289,16 @@ async function runWrap(opts: WrapArgs): Promise<number> {
 }
 
 async function runReport(opts: ReportArgs): Promise<number> {
+  const policyPath = resolvePolicyPath(opts.policy);
+  if (policyPath !== undefined) {
+    try {
+      await loadPolicyFile(policyPath);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      process.stderr.write(`agent-tool-ledger: ${message}\n`);
+      return 1;
+    }
+  }
   const ledgerPath = resolveLedgerPath(opts.ledger);
   let records;
   let skipped = 0;
@@ -338,10 +363,12 @@ async function runHook(opts: HookArgs): Promise<number> {
     let policy: CompiledPolicy = allowAllPolicy();
     let policyError: string | undefined;
     if (policyPath !== undefined) {
-      try {
-        policy = await loadPolicyFile(policyPath);
-      } catch (err) {
-        policyError = err instanceof Error ? err.message : String(err);
+      const loaded = await loadPolicyFileOrFailure(policyPath);
+      if (isPolicyLoadFailure(loaded)) {
+        policyError = loaded.error;
+        policy = { ...allowAllPolicy(), failClosed: loaded.failClosed };
+      } else {
+        policy = loaded;
       }
     }
 

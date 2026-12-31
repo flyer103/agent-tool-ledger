@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { evaluatePolicy, globMatch, parsePolicy } from "../src/policy.js";
+import { evaluatePolicy, globMatch, parsePolicy, STARTER_POLICY } from "../src/policy.js";
 
 test("glob matches exact names and star patterns", () => {
   assert.equal(globMatch("read_file", "read_file"), true);
@@ -115,4 +115,68 @@ test("recordMatchedArgs parses as a boolean and defaults to false", () => {
   assert.equal(parsePolicy({ rules: [] }).recordMatchedArgs, false);
   assert.equal(parsePolicy({ recordMatchedArgs: true, rules: [] }).recordMatchedArgs, true);
   assert.throws(() => parsePolicy({ recordMatchedArgs: "yes", rules: [] }), /recordMatchedArgs must be a boolean/);
+});
+
+test("misspelled top-level rules is an error with location", () => {
+  assert.throws(
+    () =>
+      parsePolicy(
+        {
+          defaultAction: "allow",
+          rule: [{ id: "deny-rm", tool: "Bash", action: "deny" }],
+        },
+        "policy.json",
+      ),
+    /policy\.json: unknown field "rule" \(did you mean "rules"\?\)/,
+  );
+  assert.throws(
+    () => parsePolicy({ defaultAction: "allow", Rules: [] }, "policy.json"),
+    /policy\.json: unknown field "Rules" \(did you mean "rules"\?\)/,
+  );
+});
+
+test("patterns instead of argPatterns is an error with a suggestion", () => {
+  assert.throws(
+    () =>
+      parsePolicy(
+        {
+          defaultAction: "allow",
+          rules: [
+            { id: "ok", tool: "Read", action: "allow" },
+            { id: "ok2", tool: "Write", action: "warn" },
+            { id: "allow-safe", tool: "Bash", patterns: ["^ls$"], action: "allow" },
+          ],
+        },
+        "policy.json",
+      ),
+    /policy\.json: rules\[2\]: unknown field "patterns" \(did you mean "argPatterns"\?\)/,
+  );
+});
+
+test("starter policy and documented example still load", () => {
+  const starter = parsePolicy(STARTER_POLICY, "starter");
+  assert.equal(starter.rules.length, 3);
+  const documented = parsePolicy(
+    {
+      defaultAction: "allow",
+      rules: [
+        {
+          id: "deny-force-delete",
+          server: "filesystem",
+          tool: "*delete*",
+          argPatterns: ['"force"\\s*:\\s*true'],
+          action: "deny",
+          reason: "Forced delete",
+        },
+        {
+          id: "warn-env",
+          tool: "*env*",
+          action: "warn",
+          reason: "Environment or secret-bearing tool",
+        },
+      ],
+    },
+    "README",
+  );
+  assert.equal(documented.rules[0]?.id, "deny-force-delete");
 });
