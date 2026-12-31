@@ -566,16 +566,20 @@ test("run_code nested :ptc: results stay out of Context Load tokens", () => {
     report.contextLoad?.heaviest.some((row) => row.tool === "read"),
     false,
   );
-  assert.equal(report.secrets.length, 3);
+  assert.equal(report.secrets.length, 4);
   assert.deepEqual(
-    report.secrets.map((row) => `${row.ruleId}:${row.preview}`).sort(),
-    ["aws_access_key_id:AKIA****MPLE", "github_token:ghp_****9f2a", "github_token:ghp_****abcd"],
+    report.secrets.map((row) => `${row.direction}:${row.ruleId}:${row.preview}`).sort(),
+    [
+      "arg:github_token:ghp_****9f2a",
+      "result:aws_access_key_id:AKIA****MPLE",
+      "result:github_token:ghp_****9f2a",
+      "result:github_token:ghp_****abcd",
+    ],
   );
-  assert.equal(report.secrets.find((row) => row.preview === "ghp_****9f2a")?.direction, "result");
   assert.equal(report.matched.filter((row) => row.matchedRule === "warn-code").length, 2);
 
   const text = formatReport(report, "/tmp/ledger.jsonl");
-  assert.match(text, /nested    2   in-sandbox/);
+  assert.match(text, /nested    2   in-sandbox, not counted in calls/);
   assert.match(text, /results   3200 bytes   800 tok/);
   assert.match(text, /nested    5600 bytes   in-sandbox, excluded from tokens/);
   assert.equal(
@@ -601,8 +605,9 @@ test("orphan nested findings stay visible when the parent call is missing", () =
     }),
   ];
   const report = buildReport(records);
-  assert.equal(report.summary.total, 0);
-  assert.equal(report.summary.nested, 1);
+  assert.equal(report.summary.total, 1);
+  assert.equal(report.summary.nested, 0);
+  assert.equal(report.summary.warned, 1);
   assert.equal(report.secrets.length, 1);
   assert.equal(report.matched.length, 1);
   assert.equal(report.secrets[0]?.preview, "eyJ****ssw5c");
@@ -612,6 +617,108 @@ test("orphan nested findings stay visible when the parent call is missing", () =
   const text = formatReport(report, "/tmp/ledger.jsonl");
   assert.match(text, /eyJ\*\*\*\*ssw5c/);
   assert.match(text, /nested    250 bytes   in-sandbox, excluded from tokens/);
+});
+
+test("unredacted arg findings stay visible when the same secret is redacted in the result", () => {
+  const records: LedgerRecord[] = [
+    call({
+      tool: "bash",
+      ts: "2026-12-30T11:00:01.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      resultBytes: 80,
+      source: "hook:claude-code",
+      toolUseId: "call_secret",
+      secretFindings: [
+        { ruleId: "github_token", direction: "arg", preview: "ghp_****9f2a" },
+        { ruleId: "github_token", direction: "result", preview: "ghp_****9f2a", redacted: true },
+      ],
+    }),
+  ];
+  const report = buildReport(records);
+  assert.equal(report.secrets.length, 2);
+  const arg = report.secrets.find((row) => row.direction === "arg");
+  const result = report.secrets.find((row) => row.direction === "result");
+  assert.equal(arg?.preview, "ghp_****9f2a");
+  assert.equal(arg?.redacted, false);
+  assert.equal(result?.preview, "ghp_****9f2a");
+  assert.equal(result?.redacted, true);
+  const text = formatReport(report, "/tmp/ledger.jsonl");
+  assert.match(text, /arg\s+github_token\s+ghp_\*\*\*\*9f2a/);
+  assert.match(text, /result\s+github_token\s+ghp_\*\*\*\*9f2a\s+.*redacted/);
+});
+
+test("nested deny does not rewrite a completed parent, and nested denies stay on the nested line", () => {
+  const records: LedgerRecord[] = [
+    call({
+      tool: "run_code",
+      ts: "2026-12-30T11:01:00.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      decision: "allow",
+      resultBytes: 400,
+      source: "hook:claude-code",
+      toolUseId: "call_parent",
+    }),
+    call({
+      tool: "bash",
+      ts: "2026-12-30T11:01:01.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      decision: "deny",
+      matchedRule: "deny-force",
+      resultBytes: 0,
+      isError: true,
+      source: "hook:claude-code",
+      toolUseId: "call_parent:ptc:1",
+      argPreview: '{"command":"rm -rf /"}',
+    }),
+  ];
+  const report = buildReport(records);
+  assert.equal(report.summary.total, 1);
+  assert.equal(report.summary.allowed, 1);
+  assert.equal(report.summary.denied, 0);
+  assert.equal(report.summary.nested, 1);
+  assert.equal(report.summary.nestedDenied, 1);
+  assert.equal(report.matched.length, 1);
+  assert.equal(report.matched[0]?.decision, "deny");
+  const text = formatReport(report, "/tmp/ledger.jsonl");
+  assert.match(text, /nested    1   in-sandbox, not counted in calls \(1 denied\)/);
+  assert.match(text, /denied    0/);
+});
+
+test("orphan nested deny and error are counted as top-level calls", () => {
+  const records: LedgerRecord[] = [
+    call({
+      tool: "bash",
+      ts: "2026-12-30T11:02:00.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      decision: "deny",
+      matchedRule: "deny-force",
+      resultBytes: 0,
+      isError: true,
+      source: "hook:claude-code",
+      toolUseId: "call_missing:ptc:1",
+    }),
+    call({
+      tool: "read",
+      ts: "2026-12-30T11:02:01.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      decision: "allow",
+      resultBytes: 40,
+      isError: true,
+      source: "hook:claude-code",
+      toolUseId: "call_missing:ptc:2",
+    }),
+  ];
+  const report = buildReport(records);
+  assert.equal(report.summary.total, 2);
+  assert.equal(report.summary.nested, 0);
+  assert.equal(report.summary.denied, 1);
+  assert.equal(report.summary.errors, 1);
+  assert.equal(report.matched.length, 1);
 });
 
 test("legacy ledger records without toolUseId keep previous Context Load totals", () => {

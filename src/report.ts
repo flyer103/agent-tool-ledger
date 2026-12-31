@@ -106,6 +106,7 @@ export interface Report {
     sessions: number;
     total: number;
     nested: number;
+    nestedDenied: number;
     allowed: number;
     denied: number;
     warned: number;
@@ -160,19 +161,15 @@ function rootCallId(call: ToolCallRecord, fallback: string): string {
 }
 
 function findingKey(finding: SecretFinding): string {
-  return `${finding.direction}\0${finding.ruleId}\0${finding.preview}`;
+  const redacted = finding.redacted === true ? "1" : "0";
+  return `${finding.direction}\0${finding.ruleId}\0${finding.preview}\0${redacted}`;
 }
 
 function mergeFindings(left: SecretFinding[], right: SecretFinding[]): SecretFinding[] {
   const merged = new Map<string, SecretFinding>();
   for (const finding of [...left, ...right]) {
     const key = findingKey(finding);
-    const existing = merged.get(key);
-    if (existing === undefined) {
-      merged.set(key, { ...finding });
-      continue;
-    }
-    if (finding.redacted === true) existing.redacted = true;
+    if (!merged.has(key)) merged.set(key, { ...finding });
   }
   return [...merged.values()];
 }
@@ -294,38 +291,23 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
   }
   const nestedCalls: ToolCallRecord[] = [];
   const countedCalls: ToolCallRecord[] = [];
-  const nestedByParent = new Map<string, ToolCallRecord[]>();
   for (const call of calls) {
     if (!isNestedCall(call)) {
       countedCalls.push(call);
       continue;
     }
-    nestedCalls.push(call);
     const parent = parentKey(call);
     if (parent !== undefined && presentIds.has(parent)) {
-      const list = nestedByParent.get(parent) ?? [];
-      list.push(call);
-      nestedByParent.set(parent, list);
+      nestedCalls.push(call);
+      continue;
     }
+    // Parent is missing: count the nested record as a top-level call so its
+    // warn/deny/error is not dropped from the summary.
+    countedCalls.push(call);
   }
 
-  const summaryCalls = countedCalls.map((call) => {
-    const key = callKey(call);
-    const children = key !== undefined ? (nestedByParent.get(key) ?? []) : [];
-    if (children.length === 0) return call;
-    let decision = call.decision;
-    let matchedRule = call.matchedRule;
-    let isError = call.isError;
-    for (const child of children) {
-      decision = moreRestrictive(decision, child.decision);
-      if (matchedRule === undefined && child.matchedRule !== undefined) matchedRule = child.matchedRule;
-      if (child.isError && child.decision !== "deny") isError = true;
-    }
-    if (decision === call.decision && matchedRule === call.matchedRule && isError === call.isError) return call;
-    const upgraded: ToolCallRecord = { ...call, decision, isError };
-    if (matchedRule !== undefined) upgraded.matchedRule = matchedRule;
-    return upgraded;
-  });
+  const summaryCalls = countedCalls;
+  const nestedDenied = nestedCalls.filter((call) => call.decision === "deny").length;
   const forwarded = summaryCalls.filter((call) => call.decision !== "deny");
 
   const allowed = summaryCalls.filter((call) => call.decision === "allow").length;
@@ -401,7 +383,8 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
       }
     }
     for (const finding of call.secretFindings) {
-      const key = `${call.sessionId}\0${rootId}\0${finding.ruleId}\0${finding.preview}`;
+      const redacted = finding.redacted === true ? "1" : "0";
+      const key = `${call.sessionId}\0${rootId}\0${finding.ruleId}\0${finding.preview}\0${finding.direction}\0${redacted}`;
       const existing = secretIndex.get(key);
       if (existing === undefined) {
         const secret: SecretRow = {
@@ -421,14 +404,14 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
       }
       const secret = secrets[existing];
       if (secret === undefined) continue;
-      if (finding.redacted === true) secret.redacted = true;
       if (secret.argPreview === undefined && call.argPreview !== undefined) secret.argPreview = call.argPreview;
-      if (secret.direction !== "result" && finding.direction === "result") secret.direction = "result";
     }
   }
 
   const hookMode = calls.length > 0 && calls.every((call) => isHookSource(call.source));
   const loadCalls = countedCalls.filter((call) => typeof call.resultBytes === "number" && !isNestedCall(call));
+  // Orphan nested calls are counted in the summary, but their result bytes
+  // still went to the sandbox, so they stay on the nested Context Load line.
   const nestedLoadCalls = calls.filter((call) => isNestedCall(call) && typeof call.resultBytes === "number");
   const nestedResultBytes = nestedLoadCalls.reduce((sum, call) => sum + call.resultBytes, 0);
   let contextLoad: ContextLoad | null = null;
@@ -543,6 +526,7 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
       sessions,
       total: summaryCalls.length,
       nested: nestedCalls.length,
+      nestedDenied,
       allowed,
       denied,
       warned,
@@ -596,7 +580,9 @@ export function formatReport(report: Report, ledgerPath: string): string {
   lines.push("Call Summary");
   lines.push(`  calls     ${report.summary.total}`);
   if (report.summary.nested > 0) {
-    lines.push(`  nested    ${report.summary.nested}   in-sandbox`);
+    const denied =
+      report.summary.nestedDenied > 0 ? ` (${report.summary.nestedDenied} denied)` : "";
+    lines.push(`  nested    ${report.summary.nested}   in-sandbox, not counted in calls${denied}`);
   }
   lines.push(`  allowed   ${report.summary.allowed}`);
   lines.push(`  denied    ${report.summary.denied}`);
