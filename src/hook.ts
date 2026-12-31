@@ -1,6 +1,6 @@
 import { blockedMessage, evaluatePolicy, type CompiledPolicy, type PolicyDecision } from "./policy.js";
 import { inspectValue, matchedArgPreview, redactValue, shouldRecordArgPreview } from "./secrets.js";
-import type { Decision, LedgerWriter, SecretFinding, ToolCallRecord } from "./types.js";
+import type { Decision, LedgerWriter, PolicyErrorRecord, SecretFinding, ToolCallRecord } from "./types.js";
 
 export type HookDialect = "claude-code" | "codex";
 
@@ -235,6 +235,35 @@ function previewForCall(
   return matchedArgPreview(toolInput);
 }
 
+/**
+ * When policy loading fails and failClosed is false, allow the call so the host
+ * is not bricked. Set to false to deny instead.
+ */
+const ALLOW_ON_INVALID_POLICY_WHEN_FAIL_OPEN = true;
+
+function denyOnInvalidPolicy(failClosed: boolean): boolean {
+  if (failClosed) return true;
+  return !ALLOW_ON_INVALID_POLICY_WHEN_FAIL_OPEN;
+}
+
+function policyErrorRecord(input: {
+  now: number;
+  sessionId: string;
+  server: string;
+  message: string;
+  source: string;
+}): PolicyErrorRecord {
+  return {
+    v: 1,
+    type: "policy_error",
+    ts: new Date(input.now).toISOString(),
+    sessionId: input.sessionId,
+    server: input.server,
+    message: input.message,
+    source: input.source,
+  };
+}
+
 export async function handleHookEvent(raw: string, opts: HookRunOptions): Promise<HookRunResult> {
   const log = opts.log ?? (() => undefined);
   const now = opts.now ?? Date.now;
@@ -255,16 +284,45 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
   if (opts.policyError !== undefined) {
     let dialect: HookDialect = opts.dialect ?? "claude-code";
     let event = "";
+    let sessionId = "hook";
+    let toolName = "(unknown)";
     try {
       const parsed = JSON.parse(raw) as unknown;
       if (isRecord(parsed)) {
         dialect = detectDialect(parsed, opts.dialect);
         event = stringField(parsed, "hook_event_name") ?? "";
+        sessionId = stringField(parsed, "session_id") ?? "hook";
+        toolName = stringField(parsed, "tool_name") ?? "(unknown)";
       }
     } catch {
       // Keep the fail-open / fail-closed decision below.
     }
-    return fail(`unreadable policy: ${opts.policyError}`, dialect, event);
+    const host = opts.host ?? dialect;
+    const names = splitToolName(toolName, host);
+    const source = sourceOf(dialect);
+    const message = opts.policyError;
+    log(message);
+    await writeRecord(
+      opts.ledger,
+      policyErrorRecord({
+        now: now(),
+        sessionId,
+        server: names.server,
+        message,
+        source,
+      }),
+      log,
+    );
+    if (!denyOnInvalidPolicy(failClosed)) {
+      return { exitCode: 0, stdout: "" };
+    }
+    if (event === "PreToolUse") {
+      return { exitCode: 0, stdout: preDenyStdout(dialect, message) };
+    }
+    if (event === "PostToolUse") {
+      return { exitCode: 0, stdout: postBlockStdout(message) };
+    }
+    return { exitCode: 2, stdout: "" };
   }
 
   let payload: unknown;

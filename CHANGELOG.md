@@ -20,6 +20,8 @@ First npm release. 0.1.0 was tagged on GitHub but never published to npm.
 - `hook --host <name>` records built-in tools under that server label. The default remains the dialect name. `mcp__<server>__<tool>` names still use the MCP server, and `source` stays `hook:<dialect>`. `--host` must be a non-empty name with no whitespace.
 - `report` prints a `Context Load` section (human and `--json`) from `tool_call` `resultBytes`: total result bytes and estimated tokens (`ceil(bytes / 4)`), per-tool calls / total / avg / max estimated tokens (top 10), per-session totals (top 5), and the 5 heaviest calls with a result (`resultBytes` > 0). The catalog-based `Context Budget` section is unchanged.
 - Policy field `recordMatchedArgs` (boolean, default `false`). When true, a `tool_call` whose decision is not `allow`, or that has secret findings, stores `argPreview`: JSON-serialized tool input with secret-scanner matches replaced by masked previews, whitespace collapsed, truncated to 160 characters. `report` lists warn/deny/ask rows and secret rows with that preview.
+- `report --policy <path>` validates a policy file before printing the ledger report.
+- Ledger record type `policy_error` stores a policy validation message with no tool arguments or secrets.
 
 ### Changed
 
@@ -29,9 +31,12 @@ First npm release. 0.1.0 was tagged on GitHub but never published to npm.
 - Human `report` timestamps use the process local timezone in `YYYY-MM-DD HH:MM:SS` form. Ledger JSONL and `--json` stay ISO UTC.
 - When the selected window has no session records, `report` counts distinct `sessionId` values from `tool_call` records.
 - README notes that after a dsh upgrade the bridge packages can stay pinned to the previous version, so step 3 must be rerun with the new version or the ledger can stop recording while dsh keeps working.
+- Policy files are validated strictly at load. Unknown keys at the top level or inside a rule are errors that name the field and location, with a did-you-mean suggestion when a known key is close. `wrap` and `report --policy` print the error and exit non-zero.
 
 ### Fixed
 
+- A misspelled top-level `rules` key, or `patterns` instead of `argPatterns`, is rejected instead of silently disabling deny rules or allowing every call to a tool.
+- `hook` never ignores an invalid policy: `"failClosed": true` denies the call with the validation error as the reason; the default fail-open path still allows the call, writes the error to stderr every time, and appends a `policy_error` ledger record so `report` prints `⚠ policy invalid: ... — rules NOT enforced`.
 - Hook `PreToolUse` now writes a `tool_call` ledger line with decision `warn` for a matching warn rule or for `secretAction: warn` with an argument finding. `report` counts that call once when the matching `PostToolUse` arrives.
 - `hook` argument and usage errors now exit 1 instead of 2. Claude Code and Codex treat exit 2 as BLOCK, so a typo such as a bad `--dialect` or `--host` no longer denies every tool call. `wrap`, `report`, and `init` usage errors still exit 2.
 

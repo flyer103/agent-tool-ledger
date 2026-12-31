@@ -82,11 +82,23 @@ export interface SessionEndRecord {
   source?: string;
 }
 
+/** Written when a hook could not load or validate the policy. Message only; no secrets. */
+export interface PolicyErrorRecord {
+  v: 1;
+  type: "policy_error";
+  ts: string;
+  sessionId: string;
+  server: string;
+  message: string;
+  source?: string;
+}
+
 export type LedgerRecord =
   | SessionStartRecord
   | ToolsCatalogRecord
   | ToolCallRecord
-  | SessionEndRecord;
+  | SessionEndRecord
+  | PolicyErrorRecord;
 
 export interface LedgerWriter {
   append(record: LedgerRecord): Promise<void>;

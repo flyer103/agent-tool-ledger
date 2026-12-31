@@ -201,7 +201,7 @@ On `PreToolUse`, a matching `deny` rule, or a secret in the tool input when `sec
 
 Hook-mode `durationMs` is `0` when the host does not send a duration. Claude Code documents `duration_ms` as optional on `PostToolUse`, and the dsh Claude Code and Codex bridges build `PostToolUse` payloads without that field. When every call in the selected window is from a hook source, `report` prints latency as `n/a (hook mode)` and shows average result tokens in the top-tools table.
 
-Malformed stdin, an unreadable policy, or a ledger write failure is logged to stderr and exits 0, so the host agent keeps running. Set `"failClosed": true` in the policy to deny instead. A `hook` argument or usage error prints the message to stderr and exits 1, which Claude Code and Codex treat as a non-blocking hook error; exit 2 would block the tool call.
+Malformed stdin or a ledger write failure is logged to stderr and exits 0, so the host agent keeps running. Set `"failClosed": true` in the policy to deny instead. An unreadable or invalid policy is never silent: `hook` writes the validation error to stderr on every invocation and appends a `policy_error` ledger record. With `"failClosed": true` the tool call is denied and the validation error is the reason. With the default `"failClosed": false` the call is allowed so the host is not bricked, and `report` prints `⚠ policy invalid: ... — rules NOT enforced` at the top. A `hook` argument or usage error prints the message to stderr and exits 1, which Claude Code and Codex treat as a non-blocking hook error; exit 2 would block the tool call.
 
 Hook ledger lines carry `"source": "hook:claude-code"` or `"source": "hook:codex"`. MCP `wrap` lines carry `"source": "wrap"`. `report` prints those counts.
 
@@ -352,7 +352,7 @@ The same hook command works under `@deepseek-ai/dsh-hooks-codex` with a Codex `h
 ```text
 agent-tool-ledger wrap [--name <server>] [--policy <path>] [--ledger <path>] [--redact-secrets] -- <cmd> [args...]
 agent-tool-ledger hook [--dialect claude-code|codex] [--host <name>] [--policy <path>] [--ledger <path>] [--redact-secrets]
-agent-tool-ledger report [--ledger <path>] [--since <duration>] [--server <name>] [--json]
+agent-tool-ledger report [--ledger <path>] [--policy <path>] [--since <duration>] [--server <name>] [--json]
 agent-tool-ledger init [--out <path>] [--force]
 ```
 
@@ -386,13 +386,15 @@ agent-tool-ledger init [--out <path>] [--force]
 
 Rules are evaluated in order. The first match wins. `server` and `tool` are exact strings or globs (`fs_*`, `*_delete`). `argPatterns` are regular expressions matched against the serialized tool arguments; any one pattern is enough. Actions are `allow`, `deny`, `warn`, and `ask`.
 
+The policy file is validated when it is loaded. Unknown keys at the top level or inside a rule are errors that name the field and its location, for example `policy.json: rules[2]: unknown field "patterns" (did you mean "argPatterns"?)`. `wrap` and `report --policy` print that error and exit non-zero. A misspelled `rules` key is rejected at load.
+
 Optional policy fields: `secretAction` (`allow`, `warn`, `deny`, or `ask`; default `warn`) decides what a secret finding does, `failClosed` (default `false`) makes hook observation failures deny instead of exiting 0, and `recordMatchedArgs` (default `false`) stores a masked, truncated `argPreview` on a `tool_call` whose decision is not `allow` or that has secret findings.
 
 On `deny`, the request is not forwarded. The client receives a JSON-RPC result with `isError: true` and a message of the form `Blocked by agent-tool-ledger policy (<rule>): <reason>`.
 
 ## What gets recorded
 
-Each ledger line is a versioned JSON object: `session_start`, `tools_catalog`, `tool_call`, or `session_end`. Records may include `source` (`wrap`, `hook:claude-code`, or `hook:codex`).
+Each ledger line is a versioned JSON object: `session_start`, `tools_catalog`, `tool_call`, `session_end`, or `policy_error`. Records may include `source` (`wrap`, `hook:claude-code`, or `hook:codex`). A `policy_error` stores the validation message and no tool arguments or secrets.
 
 A `tool_call` stores the timestamp, session, server, tool, decision, optional matched rule, duration, argument and result sizes, error flag, and secret findings. Findings keep a rule id, direction (`arg` or `result`), and a masked preview such as `ghp_****9f2a`. Raw secrets and raw arguments are not written unless `recordMatchedArgs` is enabled; then a matched call stores only a masked, truncated `argPreview` of the tool input (JSON-serialized, secret-scanner matches replaced by their masked previews, whitespace collapsed, at most 160 characters). Plain allowed calls never get that field.
 
