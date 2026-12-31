@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `report` counts a hook call once per `sessionId` + `toolUseId`, merging `PreToolUse` and `PostToolUse` lines. The completion keeps duration and result bytes; warn, deny, matched-rule, argument preview, and secret findings from the earlier line are preserved. Records without a `toolUseId` stay separate, so older ledgers still report.
+- `Context Load` counts only top-level tool results. Nested in-sandbox calls (`toolUseId` contains `:ptc:`, as in dsh `run_code`) are excluded from estimated tokens and shown as one `nested` byte line. `summary.nested` and `contextLoad.nestedCalls` count those nested calls. `--json` adds `summary.nested`, `contextLoad.nestedResultBytes`, and `contextLoad.nestedCalls`.
+- Secret findings and matched warn/deny/ask rows are deduped per session, root call id (the `toolUseId` prefix before `:ptc:`), rule, and preview. Distinct secrets and rules stay distinct. A nested record whose parent is missing still contributes its findings.
+
 ## [0.2.0] - 2027-01-01
 
 First npm release. 0.1.0 was tagged on GitHub but never published to npm.

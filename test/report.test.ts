@@ -393,6 +393,257 @@ test("heaviest Context Load calls skip resultBytes 0", () => {
   assert.equal(text.includes(" 0 tok"), false);
 });
 
+test("PreToolUse warn data survives when PostToolUse omits it", () => {
+  const records: LedgerRecord[] = [
+    call({
+      tool: "bash",
+      ts: "2026-12-30T10:00:01.000Z",
+      server: "dsh",
+      decision: "warn",
+      matchedRule: "warn-rm",
+      durationMs: 0,
+      resultBytes: 0,
+      source: "hook:claude-code",
+      toolUseId: "call_warn",
+      argPreview: '{"command":"rm -rf /tmp/x"}',
+      secretFindings: [{ ruleId: "github_token", direction: "arg", preview: "ghp_****9f2a" }],
+    }),
+    call({
+      tool: "bash",
+      ts: "2026-12-30T10:00:02.000Z",
+      server: "dsh",
+      decision: "allow",
+      durationMs: 9,
+      resultBytes: 120,
+      source: "hook:claude-code",
+      toolUseId: "call_warn",
+    }),
+  ];
+  const report = buildReport(records);
+  assert.equal(report.summary.total, 1);
+  assert.equal(report.summary.warned, 1);
+  assert.equal(report.summary.allowed, 0);
+  assert.equal(report.summary.latencyMs.p50, 9);
+  assert.equal(report.contextLoad?.resultBytes, 120);
+  assert.equal(report.matched[0]?.matchedRule, "warn-rm");
+  assert.equal(report.matched[0]?.argPreview, '{"command":"rm -rf /tmp/x"}');
+  assert.equal(report.secrets.length, 1);
+  assert.equal(report.secrets[0]?.preview, "ghp_****9f2a");
+});
+
+test("records without toolUseId stay separate and sessions do not share ids", () => {
+  const records: LedgerRecord[] = [
+    call({
+      tool: "bash",
+      ts: "2026-12-30T10:00:01.000Z",
+      sessionId: "s1",
+      server: "dsh",
+      resultBytes: 10,
+      source: "hook:claude-code",
+    }),
+    call({
+      tool: "bash",
+      ts: "2026-12-30T10:00:02.000Z",
+      sessionId: "s1",
+      server: "dsh",
+      resultBytes: 20,
+      source: "hook:claude-code",
+    }),
+    call({
+      tool: "bash",
+      ts: "2026-12-30T10:00:03.000Z",
+      sessionId: "s1",
+      server: "dsh",
+      resultBytes: 30,
+      source: "hook:claude-code",
+      toolUseId: "shared",
+    }),
+    call({
+      tool: "bash",
+      ts: "2026-12-30T10:00:04.000Z",
+      sessionId: "s2",
+      server: "dsh",
+      resultBytes: 40,
+      source: "hook:claude-code",
+      toolUseId: "shared",
+    }),
+  ];
+  const report = buildReport(records);
+  assert.equal(report.summary.total, 4);
+  assert.equal(report.contextLoad?.resultBytes, 100);
+});
+
+test("run_code nested :ptc: results stay out of Context Load tokens", () => {
+  const records: LedgerRecord[] = [
+    call({
+      tool: "run_code",
+      ts: "2026-12-30T10:01:00.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      decision: "warn",
+      matchedRule: "warn-code",
+      resultBytes: 0,
+      source: "hook:claude-code",
+      toolUseId: "call_aa",
+      argPreview: '{"code":"await tools.bash()"}',
+    }),
+    call({
+      tool: "bash",
+      ts: "2026-12-30T10:01:01.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      decision: "warn",
+      matchedRule: "warn-code",
+      resultBytes: 0,
+      source: "hook:claude-code",
+      toolUseId: "call_aa:ptc:1",
+      argPreview: '{"command":"echo ghp_****9f2a"}',
+      secretFindings: [{ ruleId: "github_token", direction: "arg", preview: "ghp_****9f2a" }],
+    }),
+    call({
+      tool: "bash",
+      ts: "2026-12-30T10:01:02.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      decision: "warn",
+      matchedRule: "warn-code",
+      resultBytes: 4000,
+      source: "hook:claude-code",
+      toolUseId: "call_aa:ptc:1",
+      argPreview: '{"command":"echo ghp_****9f2a"}',
+      secretFindings: [
+        { ruleId: "github_token", direction: "arg", preview: "ghp_****9f2a" },
+        { ruleId: "github_token", direction: "result", preview: "ghp_****9f2a" },
+      ],
+    }),
+    call({
+      tool: "read",
+      ts: "2026-12-30T10:01:03.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      resultBytes: 1600,
+      source: "hook:claude-code",
+      toolUseId: "call_aa:ptc:2",
+      secretFindings: [{ ruleId: "aws_access_key_id", direction: "result", preview: "AKIA****MPLE" }],
+    }),
+    call({
+      tool: "run_code",
+      ts: "2026-12-30T10:01:04.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      decision: "warn",
+      matchedRule: "warn-code",
+      resultBytes: 2400,
+      source: "hook:claude-code",
+      toolUseId: "call_aa",
+      argPreview: '{"code":"await tools.bash()"}',
+      secretFindings: [
+        { ruleId: "github_token", direction: "result", preview: "ghp_****9f2a" },
+        { ruleId: "aws_access_key_id", direction: "result", preview: "AKIA****MPLE" },
+      ],
+    }),
+    call({
+      tool: "bash",
+      ts: "2026-12-30T10:02:00.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      resultBytes: 800,
+      source: "hook:claude-code",
+      toolUseId: "call_top",
+      secretFindings: [{ ruleId: "github_token", direction: "result", preview: "ghp_****abcd" }],
+    }),
+  ];
+
+  const report = buildReport(records);
+  assert.equal(report.summary.total, 2);
+  assert.equal(report.summary.nested, 2);
+  assert.equal(report.summary.warned, 1);
+  assert.equal(report.contextLoad?.resultBytes, 2400 + 800);
+  assert.equal(report.contextLoad?.estTokens, Math.ceil((2400 + 800) / 4));
+  assert.equal(report.contextLoad?.nestedResultBytes, 4000 + 1600);
+  assert.equal(report.contextLoad?.nestedCalls, 2);
+  assert.equal(
+    report.contextLoad?.heaviest.some((row) => row.tool === "read"),
+    false,
+  );
+  assert.equal(report.secrets.length, 3);
+  assert.deepEqual(
+    report.secrets.map((row) => `${row.ruleId}:${row.preview}`).sort(),
+    ["aws_access_key_id:AKIA****MPLE", "github_token:ghp_****9f2a", "github_token:ghp_****abcd"],
+  );
+  assert.equal(report.secrets.find((row) => row.preview === "ghp_****9f2a")?.direction, "result");
+  assert.equal(report.matched.filter((row) => row.matchedRule === "warn-code").length, 2);
+
+  const text = formatReport(report, "/tmp/ledger.jsonl");
+  assert.match(text, /nested    2   in-sandbox/);
+  assert.match(text, /results   3200 bytes   800 tok/);
+  assert.match(text, /nested    5600 bytes   in-sandbox, excluded from tokens/);
+  assert.equal(
+    report.contextLoad?.tools.some((tool) => tool.tool === "read"),
+    false,
+  );
+});
+
+test("orphan nested findings stay visible when the parent call is missing", () => {
+  const records: LedgerRecord[] = [
+    call({
+      tool: "bash",
+      ts: "2026-12-30T10:06:00.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      decision: "warn",
+      matchedRule: "warn-rm",
+      resultBytes: 250,
+      source: "hook:claude-code",
+      toolUseId: "call_missing:ptc:1",
+      argPreview: '{"command":"rm -rf /tmp/x"}',
+      secretFindings: [{ ruleId: "jwt", direction: "result", preview: "eyJ****ssw5c" }],
+    }),
+  ];
+  const report = buildReport(records);
+  assert.equal(report.summary.total, 0);
+  assert.equal(report.summary.nested, 1);
+  assert.equal(report.secrets.length, 1);
+  assert.equal(report.matched.length, 1);
+  assert.equal(report.secrets[0]?.preview, "eyJ****ssw5c");
+  assert.equal(report.contextLoad?.resultBytes, 0);
+  assert.equal(report.contextLoad?.estTokens, 0);
+  assert.equal(report.contextLoad?.nestedResultBytes, 250);
+  const text = formatReport(report, "/tmp/ledger.jsonl");
+  assert.match(text, /eyJ\*\*\*\*ssw5c/);
+  assert.match(text, /nested    250 bytes   in-sandbox, excluded from tokens/);
+});
+
+test("legacy ledger records without toolUseId keep previous Context Load totals", () => {
+  const records: LedgerRecord[] = [
+    call({
+      tool: "bash",
+      ts: "2026-12-29T10:00:01.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      resultBytes: 400,
+      source: "hook:claude-code",
+    }),
+    call({
+      tool: "read",
+      ts: "2026-12-29T10:00:02.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      resultBytes: 80,
+      source: "hook:claude-code",
+      secretFindings: [{ ruleId: "jwt", direction: "arg", preview: "eyJ****ssw5c" }],
+    }),
+  ];
+  const report = buildReport(records);
+  assert.equal(report.summary.total, 2);
+  assert.equal(report.summary.nested, 0);
+  assert.equal(report.contextLoad?.resultBytes, 480);
+  assert.equal(report.contextLoad?.nestedResultBytes, 0);
+  assert.equal(report.secrets.length, 1);
+  const text = formatReport(report, "/tmp/ledger.jsonl");
+  assert.equal(text.includes("in-sandbox"), false);
+});
+
 test("latest catalog per server wins and server filter applies", () => {
   const older: ToolsCatalogRecord = {
     v: 1,
