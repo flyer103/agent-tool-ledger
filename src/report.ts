@@ -107,6 +107,8 @@ export interface Report {
     total: number;
     nested: number;
     nestedDenied: number;
+    nestedWarned: number;
+    nestedErrors: number;
     allowed: number;
     denied: number;
     warned: number;
@@ -308,6 +310,8 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
 
   const summaryCalls = countedCalls;
   const nestedDenied = nestedCalls.filter((call) => call.decision === "deny").length;
+  const nestedWarned = nestedCalls.filter((call) => call.decision === "warn").length;
+  const nestedErrors = nestedCalls.filter((call) => call.isError && call.decision !== "deny").length;
   const forwarded = summaryCalls.filter((call) => call.decision !== "deny");
 
   const allowed = summaryCalls.filter((call) => call.decision === "allow").length;
@@ -409,10 +413,9 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
   }
 
   const hookMode = calls.length > 0 && calls.every((call) => isHookSource(call.source));
-  const loadCalls = countedCalls.filter((call) => typeof call.resultBytes === "number" && !isNestedCall(call));
-  // Orphan nested calls are counted in the summary, but their result bytes
-  // still went to the sandbox, so they stay on the nested Context Load line.
-  const nestedLoadCalls = calls.filter((call) => isNestedCall(call) && typeof call.resultBytes === "number");
+  // Orphan nested calls are counted as top-level, so their bytes join Context Load.
+  const loadCalls = countedCalls.filter((call) => typeof call.resultBytes === "number");
+  const nestedLoadCalls = nestedCalls.filter((call) => typeof call.resultBytes === "number");
   const nestedResultBytes = nestedLoadCalls.reduce((sum, call) => sum + call.resultBytes, 0);
   let contextLoad: ContextLoad | null = null;
   if (loadCalls.length > 0 || nestedLoadCalls.length > 0) {
@@ -527,6 +530,8 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
       total: summaryCalls.length,
       nested: nestedCalls.length,
       nestedDenied,
+      nestedWarned,
+      nestedErrors,
       allowed,
       denied,
       warned,
@@ -580,9 +585,14 @@ export function formatReport(report: Report, ledgerPath: string): string {
   lines.push("Call Summary");
   lines.push(`  calls     ${report.summary.total}`);
   if (report.summary.nested > 0) {
-    const denied =
-      report.summary.nestedDenied > 0 ? ` (${report.summary.nestedDenied} denied)` : "";
-    lines.push(`  nested    ${report.summary.nested}   in-sandbox, not counted in calls${denied}`);
+    const parts: string[] = [];
+    if (report.summary.nestedDenied > 0) parts.push(`${report.summary.nestedDenied} denied`);
+    if (report.summary.nestedWarned > 0) parts.push(`${report.summary.nestedWarned} warned`);
+    if (report.summary.nestedErrors > 0) {
+      parts.push(`${report.summary.nestedErrors} ${report.summary.nestedErrors === 1 ? "error" : "errors"}`);
+    }
+    const status = parts.length > 0 ? ` (${parts.join(", ")})` : "";
+    lines.push(`  nested    ${report.summary.nested}   in-sandbox, not counted in calls${status}`);
   }
   lines.push(`  allowed   ${report.summary.allowed}`);
   lines.push(`  denied    ${report.summary.denied}`);
