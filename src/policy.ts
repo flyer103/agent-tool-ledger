@@ -13,7 +13,12 @@ export type RuleKey = (typeof RULE_KEYS)[number];
 export interface PolicyRuleInput {
   id?: string;
   server?: string;
-  tool?: string;
+  /**
+   * Exact tool name, glob, or a non-empty list of those. A list matches when
+   * any entry matches. Existing string rules keep the previous case-sensitive
+   * glob behavior.
+   */
+  tool?: string | string[];
   argPatterns?: string[];
   action: Decision;
   reason?: string;
@@ -40,7 +45,7 @@ void _ruleKeysMatch;
 export interface CompiledRule {
   id: string;
   server?: string;
-  tool?: string;
+  tool?: string | string[];
   argPatterns: RegExp[];
   action: Decision;
   reason?: string;
@@ -75,12 +80,40 @@ export interface PolicyLoadFailure {
 
 const ACTIONS = new Set<Decision>(["allow", "deny", "warn", "ask"]);
 
+/**
+ * Shell tool names written by `init` into `deny-destructive-shell`.
+ * `*shell*` keeps MCP tools whose names contain lowercase "shell".
+ * The other entries are the built-in names each supported client actually
+ * sends; glob matching stays case-sensitive, so `Bash` does not match `bash`.
+ */
+export const STARTER_SHELL_TOOLS = [
+  "*shell*",
+  "Bash",
+  "bash",
+  "exec_command",
+  "local_shell",
+  "shell_command",
+  "Shell",
+  "run_terminal_cmd",
+  "PowerShell",
+  "Monitor",
+] as const;
+
+/** The `deny-destructive-shell` rule written by `init` before 0.2.2. */
+export const LEGACY_STARTER_DESTRUCTIVE_SHELL_RULE = {
+  id: "deny-destructive-shell",
+  tool: "*shell*",
+  argPatterns: ["\\brm\\s+-rf\\b", "\\bmkfs\\b", "\\bdd\\s+if="],
+  action: "deny",
+  reason: "Destructive shell command",
+} as const;
+
 export const STARTER_POLICY = {
   defaultAction: "allow",
   rules: [
     {
       id: "deny-destructive-shell",
-      tool: "*shell*",
+      tool: [...STARTER_SHELL_TOOLS],
       argPatterns: ["\\brm\\s+-rf\\b", "\\bmkfs\\b", "\\bdd\\s+if="],
       action: "deny",
       reason: "Destructive shell command",
@@ -194,6 +227,72 @@ function optionalString(value: unknown, field: string, source: string): string |
   return value;
 }
 
+function parseToolField(value: unknown, source: string): string | string[] | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value === "string") {
+    if (value.length === 0) {
+      throw new Error(`${source}: tool must be a non-empty string`);
+    }
+    return value;
+  }
+  if (Array.isArray(value)) {
+    if (value.length === 0) {
+      throw new Error(`${source}: tool must be a non-empty string or a non-empty array of tool names`);
+    }
+    const tools: string[] = [];
+    for (const item of value) {
+      if (typeof item !== "string" || item.length === 0) {
+        throw new Error(`${source}: tool must be a non-empty string or a non-empty array of tool names`);
+      }
+      tools.push(item);
+    }
+    return tools;
+  }
+  throw new Error(`${source}: tool must be a non-empty string or a non-empty array of tool names`);
+}
+
+function toolMatches(ruleTool: string | string[] | undefined, tool: string): boolean {
+  if (ruleTool === undefined) return true;
+  if (typeof ruleTool === "string") return globMatch(ruleTool, tool);
+  return ruleTool.some((pattern) => globMatch(pattern, tool));
+}
+
+function sameStringList(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+/** True when a loaded rule is the unmodified pre-0.2.2 starter `deny-destructive-shell`. */
+export function isLegacyStarterDestructiveShellRule(rule: {
+  id?: string;
+  tool?: unknown;
+  argPatterns?: unknown;
+  action?: unknown;
+  reason?: unknown;
+  server?: unknown;
+}): boolean {
+  if (rule.server !== undefined) return false;
+  if (rule.id !== LEGACY_STARTER_DESTRUCTIVE_SHELL_RULE.id) return false;
+  if (rule.tool !== LEGACY_STARTER_DESTRUCTIVE_SHELL_RULE.tool) return false;
+  if (rule.action !== LEGACY_STARTER_DESTRUCTIVE_SHELL_RULE.action) return false;
+  if (rule.reason !== LEGACY_STARTER_DESTRUCTIVE_SHELL_RULE.reason) return false;
+  if (!Array.isArray(rule.argPatterns)) return false;
+  if (rule.argPatterns.some((pattern) => typeof pattern !== "string")) return false;
+  return sameStringList(rule.argPatterns, LEGACY_STARTER_DESTRUCTIVE_SHELL_RULE.argPatterns);
+}
+
+export function legacyStarterDestructiveShellWarning(raw: unknown, source: string): string | undefined {
+  if (!isRecord(raw) || !Array.isArray(raw.rules)) return undefined;
+  const found = raw.rules.some((item) => isRecord(item) && isLegacyStarterDestructiveShellRule(item));
+  if (!found) return undefined;
+  const replacement = JSON.stringify([...STARTER_SHELL_TOOLS]);
+  return (
+    `${source}: rule deny-destructive-shell still uses tool "*shell*", which does not match ` +
+    `Claude Code Bash or dsh bash, so destructive commands from those tools are allowed. ` +
+    `Edit that rule's tool to ${replacement}. If the file is still the unmodified starter policy, ` +
+    `rerun agent-tool-ledger init --out ${source} --force.`
+  );
+}
+
 function peekFailClosed(raw: unknown): boolean {
   return isRecord(raw) && raw.failClosed === true;
 }
@@ -248,7 +347,7 @@ export function parsePolicy(raw: unknown, source = "policy"): CompiledPolicy {
     }
     const id = optionalString(item.id, "id", `${source}: ${location}`) ?? `rule[${i}]`;
     const server = optionalString(item.server, "server", `${source}: ${location}`);
-    const tool = optionalString(item.tool, "tool", `${source}: ${location}`);
+    const tool = parseToolField(item.tool, `${source}: ${location}`);
     const reason = optionalString(item.reason, "reason", `${source}: ${location}`);
     const argPatterns: RegExp[] = [];
     if (item.argPatterns !== undefined) {
@@ -289,6 +388,13 @@ async function readPolicyText(path: string): Promise<string> {
 }
 
 export async function loadPolicyFile(path: string): Promise<CompiledPolicy> {
+  const loaded = await loadPolicyFileWithWarnings(path);
+  return loaded.policy;
+}
+
+export async function loadPolicyFileWithWarnings(
+  path: string,
+): Promise<{ policy: CompiledPolicy; warnings: string[] }> {
   const text = await readPolicyText(path);
   let raw: unknown;
   try {
@@ -296,27 +402,44 @@ export async function loadPolicyFile(path: string): Promise<CompiledPolicy> {
   } catch {
     throw new Error(`policy file is not valid JSON: ${path}`);
   }
-  return parsePolicy(raw, path);
+  const policy = parsePolicy(raw, path);
+  const warning = legacyStarterDestructiveShellWarning(raw, path);
+  return { policy, warnings: warning !== undefined ? [warning] : [] };
 }
 
 /** Load a policy, keeping failClosed from readable JSON even when validation fails. */
 export async function loadPolicyFileOrFailure(path: string): Promise<CompiledPolicy | PolicyLoadFailure> {
+  const loaded = await loadPolicyFileOrFailureWithWarnings(path);
+  return loaded.result;
+}
+
+export async function loadPolicyFileOrFailureWithWarnings(
+  path: string,
+): Promise<{ result: CompiledPolicy | PolicyLoadFailure; warnings: string[] }> {
   let text: string;
   try {
     text = await readPolicyText(path);
   } catch (err) {
-    return { error: err instanceof Error ? err.message : String(err), failClosed: false };
+    return {
+      result: { error: err instanceof Error ? err.message : String(err), failClosed: false },
+      warnings: [],
+    };
   }
   let raw: unknown;
   try {
     raw = JSON.parse(text) as unknown;
   } catch {
-    return { error: `policy file is not valid JSON: ${path}`, failClosed: false };
+    return { result: { error: `policy file is not valid JSON: ${path}`, failClosed: false }, warnings: [] };
   }
   try {
-    return parsePolicy(raw, path);
+    const policy = parsePolicy(raw, path);
+    const warning = legacyStarterDestructiveShellWarning(raw, path);
+    return { result: policy, warnings: warning !== undefined ? [warning] : [] };
   } catch (err) {
-    return { error: err instanceof Error ? err.message : String(err), failClosed: peekFailClosed(raw) };
+    return {
+      result: { error: err instanceof Error ? err.message : String(err), failClosed: peekFailClosed(raw) },
+      warnings: [],
+    };
   }
 }
 
@@ -328,7 +451,7 @@ export function evaluatePolicy(policy: CompiledPolicy, input: CallMatchInput): P
   const serialized = JSON.stringify(input.arguments ?? {});
   for (const rule of policy.rules) {
     if (rule.server !== undefined && !globMatch(rule.server, input.server)) continue;
-    if (rule.tool !== undefined && !globMatch(rule.tool, input.tool)) continue;
+    if (!toolMatches(rule.tool, input.tool)) continue;
     if (rule.argPatterns.length > 0) {
       const matched = rule.argPatterns.some((re) => {
         re.lastIndex = 0;
