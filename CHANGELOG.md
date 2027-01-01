@@ -7,8 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `prepublishOnly` runs `npm run typecheck && npm run build` before `npm publish`, so a fresh checkout cannot ship a package without `dist/`.
+- README documents the tag release flow, manual `npm publish --access public` with web 2FA, and the `0.0.0-stage` placeholder created by npm staged publishing for a brand-new package.
+
 ### Fixed
 
+- Tag-push release runs fail when `NPM_TOKEN` is missing instead of skipping npm publish and exiting 0. If that package version is already on npm, publish is still skipped with a notice.
 - `report` counts a hook call once per `sessionId` + `toolUseId`, merging `PreToolUse` and `PostToolUse` lines. The completion keeps duration and result bytes; warn, deny, matched-rule, argument preview, and secret findings from the earlier line are preserved. Records without a `toolUseId` stay separate, so older ledgers still report.
 - `Context Load` counts top-level tool results. Nested in-sandbox calls (`toolUseId` contains `:ptc:`, as in dsh `run_code`) whose parent is present are excluded from estimated tokens and shown as one `nested` byte line. A nested record whose parent is missing is counted as a top-level call, and its result bytes join Context Load. `summary.nested` and `contextLoad.nestedCalls` count the same nested calls. `--json` adds `summary.nested`, `summary.nestedDenied`, `summary.nestedWarned`, `summary.nestedErrors`, `contextLoad.nestedResultBytes`, and `contextLoad.nestedCalls`.
 - Secret findings and matched warn/deny/ask rows are deduped per session, root call id (the `toolUseId` prefix before `:ptc:`), rule, and preview. Secret rows also keep direction (`arg`/`result`) and redaction state distinct, so an unredacted argument leak is not hidden by a redacted result of the same secret. Distinct secrets and rules stay distinct. Nested deny, warn, and error stay on the nested line (`nested N in-sandbox, not counted in calls`) and do not rewrite the parent call's decision.
