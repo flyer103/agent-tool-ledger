@@ -1,6 +1,6 @@
 {
   "name": "agent-tool-ledger",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Local stdio MCP proxy for auditing, policy enforcement, secret-leak detection, and context budget analysis of AI Agent tool calls.",
   "keywords": [
     "mcp",

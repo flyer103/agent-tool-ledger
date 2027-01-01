@@ -5,7 +5,7 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.0] - 2027-01-01
 
 ### Added
 
@@ -97,6 +97,7 @@ First npm release. 0.1.0 was tagged on GitHub but never published to npm.
 - `report` (human and `--json`), `init`, `--help`, and `--version`.
 - MIT license. Zero runtime dependencies.
 
+[0.3.0]: https://github.com/flyer103/agent-tool-ledger/releases/tag/v0.3.0
 [0.2.2]: https://github.com/flyer103/agent-tool-ledger/releases/tag/v0.2.2
 [0.2.1]: https://github.com/flyer103/agent-tool-ledger/releases/tag/v0.2.1
 [0.2.0]: https://github.com/flyer103/agent-tool-ledger/releases/tag/v0.2.0
