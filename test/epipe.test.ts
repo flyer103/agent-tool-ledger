@@ -82,8 +82,17 @@ test("setup claude-code | head -n 1 exits quietly on a closed stdout pipe", asyn
     lines: 1,
   });
   assertQuietBrokenPipe(result, "setup");
-  assert.equal(result.code, 141);
   assert.match(result.stdout, /policy\.json/);
+});
+
+test("setup claude-code | head -n 0 exits 141 when stdout closes immediately", async () => {
+  const home = await mkdtemp(join(tmpdir(), "atl-epipe-setup0-"));
+  const result = await runPipedToHead(["setup", "claude-code"], {
+    env: { ...process.env, HOME: home },
+    lines: 0,
+  });
+  assertQuietBrokenPipe(result, "setup | head -n 0");
+  assert.equal(result.code, 141);
 });
 
 test("report | head -n 1 exits quietly on a closed stdout pipe", async () => {
