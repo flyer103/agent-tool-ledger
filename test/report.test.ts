@@ -961,13 +961,18 @@ test("report suggestions name the tool and the number, ordered by impact, capped
   assert.equal(report.suggestions[1]?.kind, "secret");
   assert.match(report.suggestions[1]?.text ?? "", /mock\/secret_tool/);
   assert.match(report.suggestions[1]?.text ?? "", /1 secret/);
-  assert.match(report.suggestions[1]?.text ?? "", /--redact-secrets/);
+  assert.match(report.suggestions[1]?.text ?? "", /Add --redact-secrets to the hook command/);
   assert.match(report.suggestions[1]?.text ?? "", /rotate the exposed key/);
 
   const nested = report.suggestions.find((row) => row.kind === "nested_error");
   assert.ok(nested);
-  assert.match(nested?.text ?? "", /dsh\/bash/);
+  assert.match(nested?.text ?? "", /dsh\/bash inside dsh\/run_code/);
   assert.match(nested?.text ?? "", /2 nested errors/);
+
+  const policyMatch = report.suggestions.find((row) => row.kind === "policy_match");
+  assert.ok(policyMatch);
+  assert.match(policyMatch?.text ?? "", /mock\/warn_tool matched rule warn-warn-tool 1 time \(warn\)/);
+  assert.match(policyMatch?.text ?? "", /Tighten it to deny or narrow its pattern/);
 
   const oversized = report.suggestions.find((row) => row.kind === "oversized_result");
   assert.ok(oversized);
@@ -1092,6 +1097,22 @@ test("suggestions keep the five highest-impact lines", () => {
     report.suggestions.some((row) => row.kind === "oversized_result"),
     false,
   );
+});
+
+test("policy suggestions say when the matched rule id was not recorded", () => {
+  const records: LedgerRecord[] = [
+    call({
+      tool: "warn_tool",
+      ts: "2026-12-31T14:00:01.000Z",
+      server: "mock",
+      decision: "warn",
+      resultBytes: 12,
+    }),
+  ];
+  const report = buildReport(records);
+  assert.equal(report.suggestions[0]?.kind, "policy_match");
+  assert.match(report.suggestions[0]?.text ?? "", /rule id not recorded/);
+  assert.match(report.suggestions[0]?.text ?? "", /1 time \(warn\)/);
 });
 
 test("redacted secrets still suggest rotating the key", () => {

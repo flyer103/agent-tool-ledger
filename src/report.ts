@@ -358,6 +358,7 @@ export function buildSuggestions(input: {
   secrets: SecretRow[];
   matched: MatchedCallRow[];
   nestedCalls: ToolCallRecord[];
+  parentCalls: ToolCallRecord[];
   loadCalls: ToolCallRecord[];
   contextLoad: ContextLoad | null;
 }): Suggestion[] {
@@ -397,7 +398,7 @@ export function buildSuggestions(input: {
     const leak = `${bucket.count} ${plural(bucket.count, "secret")} (${rules})`;
     const text =
       bucket.unredacted > 0
-        ? `${name} leaked ${leak}; ${bucket.unredacted} still unredacted. Pass --redact-secrets and rotate the exposed key.`
+        ? `${name} leaked ${leak}; ${bucket.unredacted} still unredacted. Add --redact-secrets to the hook command and rotate the exposed key.`
         : `${name} leaked ${leak}, all redacted in results. Rotate the exposed key.`;
     suggestions.push({
       kind: "secret",
@@ -408,49 +409,75 @@ export function buildSuggestions(input: {
     });
   }
 
-  const nestedErrors = new Map<string, { server: string; tool: string; count: number }>();
+  const parents = new Map<string, ToolCallRecord>();
+  for (const call of input.parentCalls) {
+    const key = callKey(call);
+    if (key !== undefined) parents.set(key, call);
+  }
+
+  const nestedErrors = new Map<
+    string,
+    { server: string; tool: string; parent: string | null; count: number }
+  >();
   for (const call of input.nestedCalls) {
     if (!call.isError || call.decision === "deny") continue;
-    const key = `${call.server}\0${call.tool}`;
-    const bucket = nestedErrors.get(key) ?? { server: call.server, tool: call.tool, count: 0 };
+    const parent = parentKey(call) !== undefined ? parents.get(parentKey(call) ?? "") : undefined;
+    const parentLabel = parent !== undefined ? toolLabel(parent.server, parent.tool) : null;
+    const key = `${call.server}\0${call.tool}\0${parentLabel ?? ""}`;
+    const bucket = nestedErrors.get(key) ?? {
+      server: call.server,
+      tool: call.tool,
+      parent: parentLabel,
+      count: 0,
+    };
     bucket.count += 1;
     nestedErrors.set(key, bucket);
   }
   for (const bucket of nestedErrors.values()) {
     const name = toolLabel(bucket.server, bucket.tool);
+    const where = bucket.parent !== null ? `${name} inside ${bucket.parent}` : name;
     suggestions.push({
       kind: "nested_error",
       impact: 700 + bucket.count,
       server: bucket.server,
       tool: bucket.tool,
-      text: `${name} had ${bucket.count} nested ${plural(bucket.count, "error")}. Inspect that tool's in-sandbox failures.`,
+      text: `${where} had ${bucket.count} nested ${plural(bucket.count, "error")}. Inspect that tool's in-sandbox failures.`,
     });
   }
 
-  const matchesByTool = new Map<
+  const matchesByRule = new Map<
     string,
-    { server: string; tool: string; denied: number; warned: number }
+    { server: string; tool: string; rule: string | null; decision: Decision; count: number }
   >();
   for (const row of input.matched) {
     if (row.decision !== "deny" && row.decision !== "warn" && row.decision !== "ask") continue;
-    const key = `${row.server}\0${row.tool}`;
-    const bucket = matchesByTool.get(key) ?? { server: row.server, tool: row.tool, denied: 0, warned: 0 };
-    if (row.decision === "deny" || row.decision === "ask") bucket.denied += 1;
-    else bucket.warned += 1;
-    matchesByTool.set(key, bucket);
+    const rule = row.matchedRule !== undefined && row.matchedRule.length > 0 ? row.matchedRule : null;
+    const key = `${row.server}\0${row.tool}\0${rule ?? ""}\0${row.decision}`;
+    const bucket = matchesByRule.get(key) ?? {
+      server: row.server,
+      tool: row.tool,
+      rule,
+      decision: row.decision,
+      count: 0,
+    };
+    bucket.count += 1;
+    matchesByRule.set(key, bucket);
   }
-  for (const bucket of matchesByTool.values()) {
+  for (const bucket of matchesByRule.values()) {
     const name = toolLabel(bucket.server, bucket.tool);
-    const parts: string[] = [];
-    if (bucket.denied > 0) parts.push(`${bucket.denied} ${plural(bucket.denied, "deny", "denies")}`);
-    if (bucket.warned > 0) parts.push(`${bucket.warned} policy ${plural(bucket.warned, "warning")}`);
-    const impact = bucket.denied > 0 ? 550 + bucket.denied + bucket.warned : 450 + bucket.warned;
+    const times = `${bucket.count} ${plural(bucket.count, "time")}`;
+    const ruleText = bucket.rule !== null ? `rule ${bucket.rule}` : "a policy rule (rule id not recorded)";
+    const action =
+      bucket.decision === "warn"
+        ? "Tighten it to deny or narrow its pattern."
+        : "Narrow its pattern or confirm those calls should stay blocked.";
+    const impact = bucket.decision === "warn" ? 450 + bucket.count : 550 + bucket.count;
     suggestions.push({
       kind: "policy_match",
       impact,
       server: bucket.server,
       tool: bucket.tool,
-      text: `${name} matched ${parts.join(" and ")}. Review the matched rules or the calls that triggered them.`,
+      text: `${name} matched ${ruleText} ${times} (${bucket.decision}). ${action}`,
     });
   }
 
@@ -799,6 +826,7 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
       secrets,
       matched,
       nestedCalls,
+      parentCalls: countedCalls,
       loadCalls,
       contextLoad,
     }),
