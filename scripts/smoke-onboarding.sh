@@ -48,6 +48,18 @@ CC_CMD=$(node -e '
 ' "$HOME/.claude/settings.json") || fail "Claude Code setup did not write a PreToolUse command"
 echo "claude hook: $CC_CMD"
 printf '%s\n' "$CC_CMD" | grep -q 'hook --dialect claude-code' || fail "Claude Code hook command missing dialect"
+node -e '
+  const fs = require("fs");
+  const policy = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  const rule = (policy.rules || []).find((entry) => entry.id === "deny-destructive-shell");
+  if (!rule || !Array.isArray(rule.tool) || !rule.tool.includes("Bash")) process.exit(2);
+' "$HOME/.agent-tool-ledger/policy.json" || fail "setup policy is missing the init deny-destructive-shell Bash rule"
+
+echo "== starter policy denies destructive Bash =="
+CC_DENY='{"session_id":"abc123","transcript_path":"/home/user/.claude/projects/demo/transcript.jsonl","cwd":"/home/user/my-project","permission_mode":"default","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/x"},"tool_use_id":"toolu_rm_deny"}'
+DENY_OUT=$(printf '%s\n' "$CC_DENY" | sh -c "$CC_CMD")
+printf '%s\n' "$DENY_OUT"
+printf '%s\n' "$DENY_OUT" | grep -q '"permissionDecision":"deny"' || fail "Claude Code Bash rm -rf /tmp/x was not denied after setup"
 
 CC_PRE='{"session_id":"abc123","prompt_id":"550e8400-e29b-41d4-a716-446655440000","transcript_path":"/home/user/.claude/projects/demo/transcript.jsonl","cwd":"/home/user/my-project","permission_mode":"default","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm test","description":"Run test suite","timeout":120000,"run_in_background":false},"tool_use_id":"toolu_01ABC123"}'
 CC_POST='{"session_id":"abc123","transcript_path":"/home/user/.claude/projects/demo/transcript.jsonl","cwd":"/home/user/my-project","permission_mode":"default","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"npm test","description":"Run test suite"},"tool_response":{"stdout":"ok","stderr":"","interrupted":false},"tool_use_id":"toolu_01ABC123","duration_ms":12}'

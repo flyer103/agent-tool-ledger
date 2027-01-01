@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { parseArgv } from "../src/args.js";
+import { STARTER_POLICY } from "../src/policy.js";
 
 const cli = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
 
@@ -50,10 +51,11 @@ test("setup claude-code writes policy and settings, then stays idempotent", asyn
   assert.match(first.stdout, /wrote .*policy\.json/);
   assert.match(first.stdout, /updated .*settings\.json/);
 
-  const policy = JSON.parse(await readFile(join(home, ".agent-tool-ledger", "policy.json"), "utf8")) as {
-    defaultAction: string;
-  };
-  assert.equal(policy.defaultAction, "allow");
+  const policy = JSON.parse(await readFile(join(home, ".agent-tool-ledger", "policy.json"), "utf8")) as typeof STARTER_POLICY;
+  assert.deepEqual(policy, STARTER_POLICY);
+  const destructive = policy.rules.find((rule) => rule.id === "deny-destructive-shell");
+  assert.ok(destructive);
+  assert.equal(Array.isArray(destructive?.tool) && destructive.tool.includes("Bash"), true);
   const settings = JSON.parse(await readFile(join(home, ".claude", "settings.json"), "utf8")) as {
     hooks: { PreToolUse: Array<{ hooks: Array<{ command: string }> }>; PostToolUse: unknown[] };
   };
