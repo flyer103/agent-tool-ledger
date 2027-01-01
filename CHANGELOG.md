@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Piping CLI output into a consumer that closes early (`setup claude-code | head -2`, `report | head -3`) no longer prints an unhandled `EPIPE` stack trace. `EPIPE` and `EIO` on stdout or stderr are handled once at the process boundary; the process exits 141. Other write errors still surface.
+
 ## [0.3.0] - 2027-01-01
 
 ### Added
