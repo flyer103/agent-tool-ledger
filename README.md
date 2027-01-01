@@ -442,3 +442,5 @@ npm ci && npm test && npm publish --access public
 ## License
 
 MIT. Copyright 2026 flyer103.
+
+Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
