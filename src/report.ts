@@ -75,6 +75,9 @@ export interface ContextLoadCall {
 export interface ContextLoad {
   resultBytes: number;
   estTokens: number;
+  /** Result bytes from nested `:ptc:` calls. Excluded from `estTokens`. */
+  nestedResultBytes: number;
+  nestedCalls: number;
   tools: ContextLoadTool[];
   sessions: ContextLoadSession[];
   heaviest: ContextLoadCall[];
@@ -102,6 +105,10 @@ export interface Report {
   summary: {
     sessions: number;
     total: number;
+    nested: number;
+    nestedDenied: number;
+    nestedWarned: number;
+    nestedErrors: number;
     allowed: number;
     denied: number;
     warned: number;
@@ -131,21 +138,76 @@ function isToolCall(record: LedgerRecord): record is ToolCallRecord {
   return record.type === "tool_call";
 }
 
+const NESTED_MARK = ":ptc:";
+
+function decisionRank(decision: Decision): number {
+  if (decision === "deny") return 3;
+  if (decision === "ask") return 2;
+  if (decision === "warn") return 1;
+  return 0;
+}
+
+function moreRestrictive(left: Decision, right: Decision): Decision {
+  return decisionRank(right) > decisionRank(left) ? right : left;
+}
+
+function isNestedCall(call: ToolCallRecord): boolean {
+  return call.toolUseId !== undefined && call.toolUseId.includes(NESTED_MARK);
+}
+
+/** Root id is the `toolUseId` prefix before `:ptc:`. Records without an id stay unique. */
+function rootCallId(call: ToolCallRecord, fallback: string): string {
+  if (call.toolUseId === undefined || call.toolUseId.length === 0) return fallback;
+  const mark = call.toolUseId.indexOf(NESTED_MARK);
+  return mark === -1 ? call.toolUseId : call.toolUseId.slice(0, mark);
+}
+
+function findingKey(finding: SecretFinding): string {
+  const redacted = finding.redacted === true ? "1" : "0";
+  return `${finding.direction}\0${finding.ruleId}\0${finding.preview}\0${redacted}`;
+}
+
+function mergeFindings(left: SecretFinding[], right: SecretFinding[]): SecretFinding[] {
+  const merged = new Map<string, SecretFinding>();
+  for (const finding of [...left, ...right]) {
+    const key = findingKey(finding);
+    if (!merged.has(key)) merged.set(key, { ...finding });
+  }
+  return [...merged.values()];
+}
+
 /**
- * Hook PreToolUse warn writes a ledger line, then PostToolUse writes the
- * completion for the same `toolUseId`. Count that call once, keeping the
- * later completion so duration and result findings survive.
+ * PreToolUse and PostToolUse share a `toolUseId`. Keep the later completion
+ * (duration, result bytes, result findings) and preserve warn/deny/secret
+ * data that only the earlier record carried. Records without a toolUseId
+ * stay separate. Keys are scoped by session.
  */
-function collapseHookCalls(calls: ToolCallRecord[]): ToolCallRecord[] {
+function mergeCallRecords(earlier: ToolCallRecord, later: ToolCallRecord): ToolCallRecord {
+  const merged: ToolCallRecord = {
+    ...later,
+    decision: moreRestrictive(earlier.decision, later.decision),
+    secretFindings: mergeFindings(earlier.secretFindings, later.secretFindings),
+    isError: later.isError || earlier.decision === "deny" || earlier.isError,
+  };
+  if (later.matchedRule === undefined && earlier.matchedRule !== undefined) {
+    merged.matchedRule = earlier.matchedRule;
+  }
+  if (later.argPreview === undefined && earlier.argPreview !== undefined) {
+    merged.argPreview = earlier.argPreview;
+  }
+  return merged;
+}
+
+function collapseCallsByToolUseId(calls: ToolCallRecord[]): ToolCallRecord[] {
   const indexByKey = new Map<string, number>();
   const collapsed: ToolCallRecord[] = [];
   for (const call of calls) {
-    const source = call.source ?? "wrap";
-    if (call.toolUseId !== undefined && source.startsWith("hook:")) {
-      const key = `${source}\0${call.sessionId}\0${call.toolUseId}`;
+    if (call.toolUseId !== undefined && call.toolUseId.length > 0) {
+      const key = `${call.sessionId}\0${call.toolUseId}`;
       const existing = indexByKey.get(key);
       if (existing !== undefined) {
-        collapsed[existing] = call;
+        const previous = collapsed[existing];
+        if (previous !== undefined) collapsed[existing] = mergeCallRecords(previous, call);
         continue;
       }
       indexByKey.set(key, collapsed.length);
@@ -153,6 +215,18 @@ function collapseHookCalls(calls: ToolCallRecord[]): ToolCallRecord[] {
     collapsed.push(call);
   }
   return collapsed;
+}
+
+function parentKey(call: ToolCallRecord): string | undefined {
+  if (!isNestedCall(call) || call.toolUseId === undefined) return undefined;
+  const rootId = rootCallId(call, "");
+  if (rootId.length === 0) return undefined;
+  return `${call.sessionId}\0${rootId}`;
+}
+
+function callKey(call: ToolCallRecord): string | undefined {
+  if (call.toolUseId === undefined || call.toolUseId.length === 0) return undefined;
+  return `${call.sessionId}\0${call.toolUseId}`;
 }
 
 function isCatalog(record: LedgerRecord): record is ToolsCatalogRecord {
@@ -211,17 +285,43 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
     policyErrors.push(record.message);
   }
 
-  const calls = collapseHookCalls(filtered.filter(isToolCall));
-  const forwarded = calls.filter((call) => call.decision !== "deny");
+  const calls = collapseCallsByToolUseId(filtered.filter(isToolCall));
+  const presentIds = new Set<string>();
+  for (const call of calls) {
+    const key = callKey(call);
+    if (key !== undefined) presentIds.add(key);
+  }
+  const nestedCalls: ToolCallRecord[] = [];
+  const countedCalls: ToolCallRecord[] = [];
+  for (const call of calls) {
+    if (!isNestedCall(call)) {
+      countedCalls.push(call);
+      continue;
+    }
+    const parent = parentKey(call);
+    if (parent !== undefined && presentIds.has(parent)) {
+      nestedCalls.push(call);
+      continue;
+    }
+    // Parent is missing: count the nested record as a top-level call so its
+    // warn/deny/error is not dropped from the summary.
+    countedCalls.push(call);
+  }
 
-  const allowed = calls.filter((call) => call.decision === "allow").length;
-  const denied = calls.filter((call) => call.decision === "deny").length;
-  const warned = calls.filter((call) => call.decision === "warn").length;
-  const errors = calls.filter((call) => call.isError && call.decision !== "deny").length;
+  const summaryCalls = countedCalls;
+  const nestedDenied = nestedCalls.filter((call) => call.decision === "deny").length;
+  const nestedWarned = nestedCalls.filter((call) => call.decision === "warn").length;
+  const nestedErrors = nestedCalls.filter((call) => call.isError && call.decision !== "deny").length;
+  const forwarded = summaryCalls.filter((call) => call.decision !== "deny");
+
+  const allowed = summaryCalls.filter((call) => call.decision === "allow").length;
+  const denied = summaryCalls.filter((call) => call.decision === "deny").length;
+  const warned = summaryCalls.filter((call) => call.decision === "warn").length;
+  const errors = summaryCalls.filter((call) => call.isError && call.decision !== "deny").length;
   const sessions = countSessions(filtered, calls);
 
   const toolMap = new Map<string, ToolCallRecord[]>();
-  for (const call of calls) {
+  for (const call of summaryCalls) {
     const key = `${call.server}\0${call.tool}`;
     const list = toolMap.get(key) ?? [];
     list.push(call);
@@ -247,7 +347,7 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
   topTools.sort((a, b) => b.count - a.count || a.server.localeCompare(b.server) || a.tool.localeCompare(b.tool));
 
   const sourceCounts = new Map<string, number>();
-  for (const call of calls) {
+  for (const call of summaryCalls) {
     const source = call.source ?? "wrap";
     sourceCounts.set(source, (sourceCounts.get(source) ?? 0) + 1);
   }
@@ -256,40 +356,69 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
     .sort((a, b) => b.count - a.count || a.source.localeCompare(b.source));
 
   const secrets: SecretRow[] = [];
+  const secretIndex = new Map<string, number>();
   const matched: MatchedCallRow[] = [];
-  for (const call of calls) {
+  const matchedIndex = new Map<string, number>();
+  for (const [index, call] of calls.entries()) {
+    const rootId = rootCallId(call, `anon:${index}`);
     if (call.decision !== "allow") {
-      const row: MatchedCallRow = {
-        ts: call.ts,
-        sessionId: call.sessionId,
-        server: call.server,
-        tool: call.tool,
-        decision: call.decision,
-      };
-      if (call.matchedRule !== undefined) row.matchedRule = call.matchedRule;
-      if (call.argPreview !== undefined) row.argPreview = call.argPreview;
-      matched.push(row);
+      const preview = call.argPreview ?? "";
+      const rule = call.matchedRule ?? "";
+      const key = `${call.sessionId}\0${rootId}\0${call.decision}\0${rule}\0${preview}`;
+      const existing = matchedIndex.get(key);
+      if (existing === undefined) {
+        const row: MatchedCallRow = {
+          ts: call.ts,
+          sessionId: call.sessionId,
+          server: call.server,
+          tool: call.tool,
+          decision: call.decision,
+        };
+        if (call.matchedRule !== undefined) row.matchedRule = call.matchedRule;
+        if (call.argPreview !== undefined) row.argPreview = call.argPreview;
+        matchedIndex.set(key, matched.length);
+        matched.push(row);
+      } else {
+        const row = matched[existing];
+        if (row !== undefined) {
+          if (row.matchedRule === undefined && call.matchedRule !== undefined) row.matchedRule = call.matchedRule;
+          if (row.argPreview === undefined && call.argPreview !== undefined) row.argPreview = call.argPreview;
+        }
+      }
     }
     for (const finding of call.secretFindings) {
-      const secret: SecretRow = {
-        ts: call.ts,
-        sessionId: call.sessionId,
-        server: call.server,
-        tool: call.tool,
-        direction: finding.direction,
-        ruleId: finding.ruleId,
-        preview: finding.preview,
-        redacted: finding.redacted === true,
-      };
-      if (call.argPreview !== undefined) secret.argPreview = call.argPreview;
-      secrets.push(secret);
+      const redacted = finding.redacted === true ? "1" : "0";
+      const key = `${call.sessionId}\0${rootId}\0${finding.ruleId}\0${finding.preview}\0${finding.direction}\0${redacted}`;
+      const existing = secretIndex.get(key);
+      if (existing === undefined) {
+        const secret: SecretRow = {
+          ts: call.ts,
+          sessionId: call.sessionId,
+          server: call.server,
+          tool: call.tool,
+          direction: finding.direction,
+          ruleId: finding.ruleId,
+          preview: finding.preview,
+          redacted: finding.redacted === true,
+        };
+        if (call.argPreview !== undefined) secret.argPreview = call.argPreview;
+        secretIndex.set(key, secrets.length);
+        secrets.push(secret);
+        continue;
+      }
+      const secret = secrets[existing];
+      if (secret === undefined) continue;
+      if (secret.argPreview === undefined && call.argPreview !== undefined) secret.argPreview = call.argPreview;
     }
   }
 
   const hookMode = calls.length > 0 && calls.every((call) => isHookSource(call.source));
-  const loadCalls = calls.filter((call) => typeof call.resultBytes === "number");
+  // Orphan nested calls are counted as top-level, so their bytes join Context Load.
+  const loadCalls = countedCalls.filter((call) => typeof call.resultBytes === "number");
+  const nestedLoadCalls = nestedCalls.filter((call) => typeof call.resultBytes === "number");
+  const nestedResultBytes = nestedLoadCalls.reduce((sum, call) => sum + call.resultBytes, 0);
   let contextLoad: ContextLoad | null = null;
-  if (loadCalls.length > 0) {
+  if (loadCalls.length > 0 || nestedLoadCalls.length > 0) {
     const resultBytes = loadCalls.reduce((sum, call) => sum + call.resultBytes, 0);
     const toolLoad = new Map<string, { server: string; tool: string; tokens: number[] }>();
     const sessionLoad = new Map<string, number>();
@@ -339,6 +468,8 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
     contextLoad = {
       resultBytes,
       estTokens: estTokensFromBytes(resultBytes),
+      nestedResultBytes,
+      nestedCalls: nestedLoadCalls.length,
       tools,
       sessions: loadSessions,
       heaviest: heaviest.slice(0, 5),
@@ -396,7 +527,11 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
     },
     summary: {
       sessions,
-      total: calls.length,
+      total: summaryCalls.length,
+      nested: nestedCalls.length,
+      nestedDenied,
+      nestedWarned,
+      nestedErrors,
       allowed,
       denied,
       warned,
@@ -449,6 +584,16 @@ export function formatReport(report: Report, ledgerPath: string): string {
   lines.push("");
   lines.push("Call Summary");
   lines.push(`  calls     ${report.summary.total}`);
+  if (report.summary.nested > 0) {
+    const parts: string[] = [];
+    if (report.summary.nestedDenied > 0) parts.push(`${report.summary.nestedDenied} denied`);
+    if (report.summary.nestedWarned > 0) parts.push(`${report.summary.nestedWarned} warned`);
+    if (report.summary.nestedErrors > 0) {
+      parts.push(`${report.summary.nestedErrors} ${report.summary.nestedErrors === 1 ? "error" : "errors"}`);
+    }
+    const status = parts.length > 0 ? ` (${parts.join(", ")})` : "";
+    lines.push(`  nested    ${report.summary.nested}   in-sandbox, not counted in calls${status}`);
+  }
   lines.push(`  allowed   ${report.summary.allowed}`);
   lines.push(`  denied    ${report.summary.denied}`);
   lines.push(`  warned    ${report.summary.warned}`);
@@ -531,6 +676,9 @@ export function formatReport(report: Report, ledgerPath: string): string {
   } else {
     const load = report.contextLoad;
     lines.push(`  results   ${load.resultBytes} bytes   ${load.estTokens} tok`);
+    if (load.nestedCalls > 0 || load.nestedResultBytes > 0) {
+      lines.push(`  nested    ${load.nestedResultBytes} bytes   in-sandbox, excluded from tokens`);
+    }
     if (load.tools.length > 0) {
       lines.push("  top tools");
       lines.push(
