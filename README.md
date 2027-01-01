@@ -425,6 +425,20 @@ npm run build
 npm test
 ```
 
+`npm ci` runs `prepare`, which builds `dist/`. Registry installs of the published tarball do not run `prepare`; that tarball already contains `dist/`.
+
+## Releasing
+
+1. Bump `version` in `package.json`, move the `[Unreleased]` changelog notes into that version, and merge to `main`.
+2. Tag the merge commit `v<version>` and push the tag. The `release` workflow creates the GitHub Release and publishes to npm when the `NPM_TOKEN` repository secret is set. If that `name@version` is already on npm, publish is skipped. If `NPM_TOKEN` is missing, the workflow fails; set the secret or publish manually, then re-run the workflow.
+3. Manual publish, from a clean checkout, with an npm account that uses web 2FA:
+
+```bash
+npm ci && npm test && npm publish --access public
+```
+
+`npm ci` must run first: npm reads and normalizes `bin` (`dist/cli.js`) before `prepublishOnly`, so `dist/` has to exist before `npm publish`. `prepare` builds `dist/` during `npm ci`. `prepublishOnly` typechecks and fails if `dist/cli.js` is missing or older than `src/` or `tsconfig.json`. npm staged publishing for a brand-new package creates a `0.0.0-stage` placeholder on the registry; that placeholder is not a real release.
+
 ## License
 
 MIT. Copyright 2026 flyer103.
