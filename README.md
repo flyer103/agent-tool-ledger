@@ -430,8 +430,8 @@ npm test
 ## Releasing
 
 1. Bump `version` in `package.json`, move the `[Unreleased]` changelog notes into that version, and merge to `main`.
-2. Tag the merge commit `v<version>` and push the tag. The `release` workflow creates the GitHub Release and publishes to npm when the `NPM_TOKEN` repository secret is set. If that `name@version` is already on npm, publish is skipped. If `NPM_TOKEN` is missing, the workflow fails; set the secret or publish manually, then re-run the workflow.
-3. Manual publish, from a clean checkout, with an npm account that uses web 2FA:
+2. Tag the merge commit `v<version>` and push the tag. The `release` workflow creates the GitHub Release and publishes to npm through Trusted Publishing (GitHub OIDC), with provenance; no `NPM_TOKEN` secret is used. If that `name@version` is already on npm, publish is skipped. Trusted Publishing is configured on npm for this repository and the `release.yml` workflow.
+3. Manual publish fallback, from a clean checkout, with an npm account that uses web 2FA:
 
 ```bash
 npm ci && npm test && npm publish --access public
