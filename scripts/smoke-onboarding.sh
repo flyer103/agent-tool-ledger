@@ -100,4 +100,11 @@ printf '%s\n' "$REPORT" | grep -q 'Suggestions' || fail "report missing Suggesti
 LEDGER="$HOME/.agent-tool-ledger/ledger.jsonl"
 need_file "$LEDGER"
 grep -q '"tool":"Bash"' "$LEDGER" || fail "ledger missing Bash tool_call"
+
+echo "== doctor =="
+DOCTOR=$(agent-tool-ledger doctor)
+printf '%s\n' "$DOCTOR"
+printf '%s\n' "$DOCTOR" | grep -q 'ok .*claude-code.config' || fail "doctor did not report Claude Code hooks ok"
+printf '%s\n' "$DOCTOR" | grep -q 'ok .*codex.config' || fail "doctor did not report Codex hooks ok"
+printf '%s\n' "$DOCTOR" | grep -q 'doctor: ok' || fail "doctor did not exit cleanly after setup"
 echo "smoke-onboarding: ok"

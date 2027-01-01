@@ -243,6 +243,30 @@ Hook `durationMs` is `0` on dsh because the Claude Code and Codex bridges build 
 
 The same hook command works under `@deepseek-ai/dsh-hooks-codex` with a Codex `hooks.json` and `--dialect codex`. That bridge reduces every tool input to `{ "command": "..." }`, so argument regexes only see that field. Its `configPath` is also resolved against the process launch cwd, so use an absolute path there too.
 
+## Doctor
+
+`agent-tool-ledger doctor` checks the hook commands already written by `setup` and the dsh integration. It reads Claude Code `~/.claude/settings.json`, Codex `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`), and `~/.agent-tool-ledger/dsh-hooks.json`. For each ledger hook it confirms the executable resolves and any referenced `cli.js` exists, then runs the ledger binary with `--version`. When `dsh` is on `PATH`, it compares the runtime version to the exact `@deepseek-ai/dsh-*` peers of `@deepseek-ai/dsh-hooks-claude-code` and `@deepseek-ai/dsh-hook-protocol` in `$DSH_HOME/profiles/<name>` (default `~/.dsh`). It also prints the last ledger write time per source. Doctor does not use the network, start MCP servers, or print secrets.
+
+```text
+ok       claude-code.config  ledger hooks found in /tmp/atl-smoke-uJ9s95/home/.claude/settings.json
+ok       claude-code.PreToolUse.executable  executable resolves: /tmp/atl-smoke-uJ9s95/prefix/bin/agent-tool-ledger
+ok       claude-code.PreToolUse.version  ledger --version: 0.3.0
+ok       claude-code.PostToolUse.executable  executable resolves: /tmp/atl-smoke-uJ9s95/prefix/bin/agent-tool-ledger
+ok       claude-code.PostToolUse.version  ledger --version: 0.3.0
+ok       codex.config  ledger hooks found in /tmp/atl-smoke-uJ9s95/home/.codex/hooks.json
+ok       codex.PreToolUse.executable  executable resolves: /tmp/atl-smoke-uJ9s95/prefix/bin/agent-tool-ledger
+ok       codex.PreToolUse.version  ledger --version: 0.3.0
+ok       codex.PostToolUse.executable  executable resolves: /tmp/atl-smoke-uJ9s95/prefix/bin/agent-tool-ledger
+ok       codex.PostToolUse.version  ledger --version: 0.3.0
+skipped  dsh.config  not installed: /tmp/atl-smoke-uJ9s95/home/.agent-tool-ledger/dsh-hooks.json
+skipped  dsh.runtime  not installed: dsh not on PATH
+ok       ledger.hook:claude-code  last write 2027-01-01 15:27:23 (hook:claude-code)
+ok       ledger.hook:codex  last write 2027-01-01 15:27:23 (hook:codex)
+doctor: ok
+```
+
+A missing node path, unreadable file, or JSON parse error is `fail` and names the path. A dsh plugin whose exact peer is not the current runtime prints the reinstall command, for example `dsh plugin --profile desktop add @deepseek-ai/dsh-hooks-claude-code@0.4.0-rc.1 @deepseek-ai/dsh-hook-protocol@0.4.0-rc.1`, and reminds you to restart dsh. Exit 0 when every check is `ok` or `skipped`; non-zero when any check is `fail`. `--json` prints the same results.
+
 ## Commands
 
 ```text
@@ -250,6 +274,8 @@ agent-tool-ledger wrap [--name <server>] [--policy <path>] [--ledger <path>] [--
 agent-tool-ledger hook [--dialect claude-code|codex] [--host <name>] [--policy <path>] [--ledger <path>] [--redact-secrets]
 agent-tool-ledger report [--ledger <path>] [--policy <path>] [--since <duration>] [--server <name>] [--json]
 agent-tool-ledger init [--out <path>] [--force]
+agent-tool-ledger setup claude-code|codex
+agent-tool-ledger doctor [--json] [--ledger <path>]
 ```
 
 `--since` accepts `30m`, `24h`, `7d`, and `1w`.

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `agent-tool-ledger doctor` checks configured Claude Code, Codex, and dsh hook commands, verifies the hook executable and referenced `cli.js` exist and that the ledger binary runs `--version`, compares dsh hook plugin exact peers to `dsh --version` when a dsh runtime is on `PATH`, and prints the last ledger write time per source. Each check is `ok`, `warn`, `fail`, or `skipped` (not installed), with a fix hint on failure. `--json` prints the same results. Exit 0 when every check is ok or skipped; non-zero when any check fails. No network, no MCP servers, no secrets.
+
 ### Fixed
 
 - Piping CLI output into a consumer that closes early (`setup claude-code | head -2`, `report | head -3`) no longer prints an unhandled `EPIPE` stack trace. `EPIPE` and `EIO` on stdout or stderr are handled once at the process boundary; the process exits 141. Other write errors still surface.

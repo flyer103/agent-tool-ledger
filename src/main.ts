@@ -6,7 +6,8 @@ import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { constants } from "node:fs";
 
-import { parseArgv, type HookArgs, type InitArgs, type ReportArgs, type SetupArgs, type WrapArgs } from "./args.js";
+import { parseArgv, type DoctorArgs, type HookArgs, type InitArgs, type ReportArgs, type SetupArgs, type WrapArgs } from "./args.js";
+import { doctorExitCode, formatDoctorReport, runDoctor } from "./doctor.js";
 import { setupHost } from "./setup.js";
 import { handleHookEvent } from "./hook.js";
 import { openLedger, readLedger } from "./ledger.js";
@@ -33,6 +34,7 @@ Usage:
   agent-tool-ledger report [options]
   agent-tool-ledger init [options]
   agent-tool-ledger setup claude-code|codex
+  agent-tool-ledger doctor [--json] [--ledger <path>]
 
 Wrap:
   --name <server>      Server name recorded in the ledger (default: command name)
@@ -61,6 +63,11 @@ Init:
 Setup:
   claude-code          Write ~/.agent-tool-ledger/policy.json if missing and merge hooks into ~/.claude/settings.json
   codex                Write the home policy if missing and merge hooks into $CODEX_HOME/hooks.json (default ~/.codex/hooks.json)
+
+Doctor:
+  --json               Machine-readable JSON
+  --ledger <path>      Ledger JSONL (default: $AGENT_TOOL_LEDGER_PATH or ~/.agent-tool-ledger/ledger.jsonl)
+                       Check configured Claude Code, Codex, and dsh hook commands, dsh plugin peers, and last ledger writes.
 
 Stdout of wrap is reserved for MCP JSON-RPC frames. Diagnostics go to stderr.
 `;
@@ -435,6 +442,24 @@ async function runSetup(opts: SetupArgs): Promise<number> {
   }
 }
 
+async function runDoctorCli(opts: DoctorArgs): Promise<number> {
+  try {
+    const report = await runDoctor({
+      ...(opts.ledger !== undefined ? { ledgerPath: resolveLedgerPath(opts.ledger) } : {}),
+    });
+    if (opts.json) {
+      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    } else {
+      process.stdout.write(formatDoctorReport(report));
+    }
+    return doctorExitCode(report);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`agent-tool-ledger: ${message}\n`);
+    return 1;
+  }
+}
+
 async function runInit(opts: InitArgs): Promise<number> {
   const out = resolve(opts.out ?? "agent-tool-ledger.policy.json");
   if (!opts.force && (await pathExists(out))) {
@@ -465,6 +490,7 @@ export async function main(argv: string[]): Promise<number> {
   }
   if (parsed.kind === "init") return runInit(parsed);
   if (parsed.kind === "setup") return runSetup(parsed);
+  if (parsed.kind === "doctor") return runDoctorCli(parsed);
   if (parsed.kind === "report") return runReport(parsed);
   if (parsed.kind === "hook") return runHook(parsed);
   return runWrap(parsed);
