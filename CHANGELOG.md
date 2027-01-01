@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `agent-tool-ledger doctor` checks configured Claude Code, Codex, and dsh hook commands, verifies the hook executable and referenced `cli.js` exist and that the ledger binary runs `--version`, compares dsh hook plugin exact peers to `dsh --version` when a dsh runtime is on `PATH`, and prints the last ledger write time per source. Each check is `ok`, `warn`, `fail`, or `skipped` (not installed), with a fix hint on failure. `--json` prints the same results. Exit 0 when every check is ok or skipped; non-zero when any check fails. No network, no MCP servers, no secrets.
+- `agent-tool-ledger doctor` checks configured Claude Code, Codex, and dsh hook commands, verifies the hook executable and referenced `cli.js` exist and that the ledger binary runs `--version`, compares dsh hook plugin exact peers to `dsh --version` when a dsh runtime is on `PATH` or at the macOS Desktop app CLI path, and prints the last ledger write time per harness. dsh records keep `source: hook:claude-code` and set `server` to `dsh`, so doctor reports those last writes separately from Claude Code. If `dsh-hooks.json` is configured and `dsh` cannot be found, doctor warns that the peer check was skipped. A `--version` failure names the probed script path. Each check is `ok`, `warn`, `fail`, or `skipped` (not installed), with a fix hint on failure. `--json` prints the same results. Exit 0 when every check is ok, warn, or skipped; non-zero when any check fails. No network, no MCP servers, no secrets.
 
 ### Fixed
 

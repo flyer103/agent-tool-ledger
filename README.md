@@ -245,7 +245,7 @@ The same hook command works under `@deepseek-ai/dsh-hooks-codex` with a Codex `h
 
 ## Doctor
 
-`agent-tool-ledger doctor` checks the hook commands already written by `setup` and the dsh integration. It reads Claude Code `~/.claude/settings.json`, Codex `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`), and `~/.agent-tool-ledger/dsh-hooks.json`. For each ledger hook it confirms the executable resolves and any referenced `cli.js` exists, then runs the ledger binary with `--version`. When `dsh` is on `PATH`, it compares the runtime version to the exact `@deepseek-ai/dsh-*` peers of `@deepseek-ai/dsh-hooks-claude-code` and `@deepseek-ai/dsh-hook-protocol` in `$DSH_HOME/profiles/<name>` (default `~/.dsh`). It also prints the last ledger write time per source. Doctor does not use the network, start MCP servers, or print secrets.
+`agent-tool-ledger doctor` checks the hook commands already written by `setup` and the dsh integration. It reads Claude Code `~/.claude/settings.json`, Codex `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`), and `~/.agent-tool-ledger/dsh-hooks.json`. For each ledger hook it confirms the executable resolves and any referenced `cli.js` exists, then runs the ledger binary with `--version`. When `dsh` is on `PATH`, or at the macOS Desktop app path `/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh`, it compares the runtime version to the exact `@deepseek-ai/dsh-*` peers of `@deepseek-ai/dsh-hooks-claude-code` and `@deepseek-ai/dsh-hook-protocol` in `$DSH_HOME/profiles/<name>` (default `~/.dsh`). If `dsh-hooks.json` is configured and neither CLI is found, doctor warns that the peer check was skipped and asks you to put `dsh` on `PATH` (for example `/usr/local/bin`). Last ledger writes are split by harness: dsh records keep `source: hook:claude-code` and set `server` to `dsh` via `--host dsh`, so doctor reports dsh and Claude Code separately. Doctor does not use the network, start MCP servers, or print secrets.
 
 ```text
 ok       claude-code.config  ledger hooks found in /tmp/atl-smoke-uJ9s95/home/.claude/settings.json
@@ -265,7 +265,7 @@ ok       ledger.hook:codex  last write 2027-01-01 15:27:23 (hook:codex)
 doctor: ok
 ```
 
-A missing node path, unreadable file, or JSON parse error is `fail` and names the path. A dsh plugin whose exact peer is not the current runtime prints the reinstall command, for example `dsh plugin --profile desktop add @deepseek-ai/dsh-hooks-claude-code@0.4.0-rc.1 @deepseek-ai/dsh-hook-protocol@0.4.0-rc.1`, and reminds you to restart dsh. Exit 0 when every check is `ok` or `skipped`; non-zero when any check is `fail`. `--json` prints the same results.
+A missing node path, unreadable file, or JSON parse error is `fail` and names the path. A `--version` probe failure names the executable and the probed `cli.js`. A dsh plugin whose exact peer is not the current runtime prints the reinstall command, for example `dsh plugin --profile desktop add @deepseek-ai/dsh-hooks-claude-code@0.4.0-rc.1 @deepseek-ai/dsh-hook-protocol@0.4.0-rc.1`, and reminds you to restart dsh. Exit 0 when every check is `ok`, `warn`, or `skipped`; non-zero when any check is `fail`. `--json` prints the same results.
 
 ## Commands
 

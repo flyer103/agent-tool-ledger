@@ -39,9 +39,12 @@ export interface DoctorOptions {
   ledgerPath?: string;
   env?: NodeJS.ProcessEnv;
   now?: number;
+  /** Override the macOS Desktop app CLI path. Tests use this; production uses `DSH_APP_CLI`. */
+  dshFallbackCli?: string;
 }
 
 const DSH_HOOK_PACKAGES = ["@deepseek-ai/dsh-hooks-claude-code", "@deepseek-ai/dsh-hook-protocol"] as const;
+export const DSH_APP_CLI = "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh";
 const VERSION_TIMEOUT_MS = 5_000;
 const STALE_MS = 24 * 60 * 60 * 1000;
 const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
@@ -304,11 +307,17 @@ async function checkLedgerHookCommand(
     const version = ran.stdout.trim() || ran.stderr.trim();
     if (ran.error !== undefined || ran.code !== 0 || version.length === 0) {
       const detail = ran.error ?? (ran.code !== 0 ? `exit ${ran.code}` : "empty --version output");
+      const probed = [probe.command, ...probe.args].join(" ");
+      const scripts = referencedScripts(argv);
+      const scriptHint =
+        scripts.length > 0
+          ? `fix ${scripts.join(", ")} or the hook command in ${configPath} so the ledger binary runs`
+          : `fix the hook command in ${configPath} so the ledger binary runs`;
       results.push(
-        check(`${idBase}.version`, "fail", `broken: ${probe.command} --version failed (${detail})`, {
+        check(`${idBase}.version`, "fail", `broken: ${probed} failed (${detail})`, {
           reason: "broken",
-          path: configPath,
-          hint: `fix the hook command in ${configPath} so the ledger binary runs`,
+          path: scripts[0] ?? configPath,
+          hint: scriptHint,
         }),
       );
     } else {
@@ -425,26 +434,45 @@ async function listProfileDirs(dshHome: string): Promise<string[]> {
   }
 }
 
-async function readDshRuntimeVersion(env: NodeJS.ProcessEnv): Promise<{ found: boolean; version?: string; error?: string }> {
-  const resolved = await resolveExecutable("dsh", env.PATH ?? "");
+async function resolveDshCli(env: NodeJS.ProcessEnv, fallbackCli: string): Promise<string | undefined> {
+  const onPath = await resolveExecutable("dsh", env.PATH ?? "");
+  if (onPath !== undefined) return onPath;
+  if (await isExecutable(fallbackCli)) return fallbackCli;
+  return undefined;
+}
+
+async function readDshRuntimeVersion(
+  env: NodeJS.ProcessEnv,
+  fallbackCli: string,
+): Promise<{ found: boolean; cli?: string; version?: string; error?: string }> {
+  const resolved = await resolveDshCli(env, fallbackCli);
   if (resolved === undefined) return { found: false };
   const ran = await runCaptured(resolved, ["--version"], env);
   if (ran.error !== undefined || ran.code !== 0) {
-    return { found: true, error: ran.error ?? `dsh --version exited ${ran.code}` };
+    return { found: true, cli: resolved, error: ran.error ?? `dsh --version exited ${ran.code}` };
   }
   const text = `${ran.stdout}\n${ran.stderr}`;
   const match = text.match(RUNTIME_VERSION);
-  if (match === null) return { found: true, error: "dsh --version did not print a version" };
-  return { found: true, version: match[0] };
+  if (match === null) return { found: true, cli: resolved, error: "dsh --version did not print a version" };
+  return { found: true, cli: resolved, version: match[0] };
 }
 
 async function checkDshPlugins(
   home: string,
   env: NodeJS.ProcessEnv,
   dshHooksConfigured: boolean,
+  fallbackCli: string,
 ): Promise<CheckResult[]> {
-  const runtime = await readDshRuntimeVersion(env);
+  const runtime = await readDshRuntimeVersion(env, fallbackCli);
   if (!runtime.found) {
+    if (dshHooksConfigured) {
+      return [
+        check("dsh.runtime", "warn", "peer check skipped: dsh not on PATH and Desktop app CLI not found", {
+          reason: "not_installed",
+          hint: `put dsh on PATH (for example /usr/local/bin) or install the Desktop app CLI at ${fallbackCli}`,
+        }),
+      ];
+    }
     return [
       check("dsh.runtime", "skipped", "not installed: dsh not on PATH", {
         reason: "not_installed",
@@ -460,7 +488,11 @@ async function checkDshPlugins(
     ];
   }
 
-  const checks: CheckResult[] = [check("dsh.runtime", "ok", `dsh runtime ${runtime.version}`)];
+  const runtimeLabel =
+    runtime.cli === fallbackCli
+      ? `dsh runtime ${runtime.version} (${runtime.cli})`
+      : `dsh runtime ${runtime.version}`;
+  const checks: CheckResult[] = [check("dsh.runtime", "ok", runtimeLabel)];
   const dshHome = dshHomePath(home, env.DSH_HOME);
   let profileDirs: string[];
   try {
@@ -593,6 +625,12 @@ function dshFixCommand(profile: string, version: string): string {
   return `dsh plugin --profile ${profile} add @deepseek-ai/dsh-hooks-claude-code@${version} @deepseek-ai/dsh-hook-protocol@${version}`;
 }
 
+/** dsh hook records keep source `hook:claude-code`; `--host dsh` sets `server` to `dsh`. */
+export function ledgerWriteKey(record: { source?: string; server: string }): string {
+  if (record.server === "dsh") return "dsh";
+  return record.source ?? "unknown";
+}
+
 async function checkLedgerWrites(
   ledgerPath: string,
   configuredSources: string[],
@@ -633,7 +671,7 @@ async function checkLedgerWrites(
 
   const lastBySource = new Map<string, string>();
   for (const record of records) {
-    const source = record.source ?? "unknown";
+    const source = ledgerWriteKey(record);
     const previous = lastBySource.get(source);
     if (previous === undefined || record.ts > previous) lastBySource.set(source, record.ts);
   }
@@ -684,12 +722,12 @@ export async function runDoctor(opts: DoctorOptions = {}): Promise<DoctorReport>
   const codex = await checkHookConfig("codex", codexHooksPath(home, env.CODEX_HOME), home, env);
   const dsh = await checkHookConfig("dsh", dshHooksPath(home), home, env);
   checks.push(...claude.checks, ...codex.checks, ...dsh.checks);
-  checks.push(...(await checkDshPlugins(home, env, dsh.configured)));
+  checks.push(...(await checkDshPlugins(home, env, dsh.configured, opts.dshFallbackCli ?? DSH_APP_CLI)));
 
   const configuredSources: string[] = [];
   if (claude.configured) configuredSources.push("hook:claude-code");
   if (codex.configured) configuredSources.push("hook:codex");
-  if (dsh.configured && !configuredSources.includes("hook:claude-code")) configuredSources.push("hook:claude-code");
+  if (dsh.configured) configuredSources.push("dsh");
   checks.push(...(await checkLedgerWrites(ledgerPathOf(opts), configuredSources, now)));
 
   return { ok: checks.every((entry) => entry.status !== "fail"), checks };
