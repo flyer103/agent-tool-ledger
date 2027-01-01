@@ -51,6 +51,7 @@ function isolatedEnv(home: string, extra: NodeJS.ProcessEnv = {}): NodeJS.Proces
     CODEX_HOME: extra.CODEX_HOME ?? join(home, ".codex"),
     DSH_HOME: extra.DSH_HOME ?? join(home, ".dsh"),
     AGENT_TOOL_LEDGER_PATH: extra.AGENT_TOOL_LEDGER_PATH ?? join(home, ".agent-tool-ledger", "ledger.jsonl"),
+    AGENT_TOOL_LEDGER_DSH_APP_CLI: extra.AGENT_TOOL_LEDGER_DSH_APP_CLI ?? join(home, "no-desktop-dsh"),
     ...extra,
   };
 }
@@ -243,6 +244,30 @@ test("doctor version probe failure names the cli.js script, not only node", asyn
   assert.doesNotMatch(result.stdout, new RegExp(`broken: ${process.execPath.replaceAll("/", "\\/")} --version failed`));
 });
 
+test("doctor version probe failure does not print hook args or secrets", async () => {
+  const home = await mkdtemp(join(tmpdir(), "atl-doctor-secret-"));
+  const missingCli = join(home, "missing", "agent-tool-ledger", "dist", "cli.js");
+  const secret = "sk-TESTSECRET123";
+  await writeJson(
+    join(home, ".agent-tool-ledger", "dsh-hooks.json"),
+    ledgerHooks(
+      `${JSON.stringify(process.execPath)} ${JSON.stringify(missingCli)} --token ${secret} hook --dialect claude-code --host dsh`,
+    ),
+  );
+  const env = isolatedEnv(home);
+  const text = await run(["doctor"], env);
+  assert.equal(text.code, 1, text.stdout + text.stderr);
+  assert.match(text.stdout, /fail\s+dsh\.PreToolUse\.version/);
+  assert.match(text.stdout, new RegExp(missingCli.replaceAll("/", "\\/")));
+  assert.doesNotMatch(text.stdout, /sk-TESTSECRET/);
+  assert.doesNotMatch(text.stderr, /sk-TESTSECRET/);
+
+  const json = await run(["doctor", "--json"], env);
+  assert.equal(json.code, 1, json.stdout + json.stderr);
+  assert.doesNotMatch(json.stdout, /sk-TESTSECRET/);
+  assert.doesNotMatch(json.stderr, /sk-TESTSECRET/);
+});
+
 test("doctor shows dsh and Claude Code last writes separately", async () => {
   const home = await mkdtemp(join(tmpdir(), "atl-doctor-split-"));
   const env = isolatedEnv(home);
@@ -305,7 +330,7 @@ test("doctor warns when dsh-hooks.json is configured but dsh is not on PATH", as
   assert.match(runtime?.hint ?? "", /\/usr\/local\/bin/);
   assert.equal(report.ok, true);
 
-  const cliResult = await run(["doctor"], isolatedEnv(home));
+  const cliResult = await run(["doctor"], isolatedEnv(home, { AGENT_TOOL_LEDGER_DSH_APP_CLI: missingFallback }));
   assert.equal(cliResult.code, 0, cliResult.stdout + cliResult.stderr);
   assert.match(cliResult.stdout, /warn\s+dsh\.runtime/);
   assert.match(cliResult.stdout, /peer check skipped/);

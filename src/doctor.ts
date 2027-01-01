@@ -185,21 +185,35 @@ function referencedScripts(argv: string[]): string[] {
     scripts.push(argv[1]);
   }
   for (const token of argv.slice(1)) {
-    if ((token.endsWith(".js") || token.endsWith(".mjs") || token.endsWith(".cjs")) && (isAbsolute(token) || token.includes("/"))) {
+    if (isScriptPath(token) && (isAbsolute(token) || token.includes("/"))) {
       if (!scripts.includes(token)) scripts.push(token);
     }
   }
   return scripts;
 }
 
+function isScriptPath(token: string): boolean {
+  return token.endsWith(".js") || token.endsWith(".mjs") || token.endsWith(".cjs");
+}
+
+/** First argv that looks like a ledger script. Never returns flags or other hook args. */
+export function probedScriptPath(argv: string[]): string | undefined {
+  for (const token of argv) {
+    if (isScriptPath(token)) return token;
+  }
+  return undefined;
+}
+
 function versionArgv(argv: string[]): { command: string; args: string[] } | undefined {
   const command = argv[0];
   if (command === undefined) return undefined;
-  const hookIndex = argv.indexOf("hook");
-  const prefix = hookIndex >= 0 ? argv.slice(0, hookIndex) : argv;
-  if (prefix.length === 0) return undefined;
-  if (prefix.length === 1) return { command: prefix[0]!, args: ["--version"] };
-  return { command: prefix[0]!, args: [...prefix.slice(1), "--version"] };
+  const script = probedScriptPath(argv);
+  if (script !== undefined && script !== command) return { command, args: [script, "--version"] };
+  return { command, args: ["--version"] };
+}
+
+function versionProbeLabel(executable: string, script: string | undefined): string {
+  return script !== undefined ? `${executable} ${script}` : executable;
 }
 
 function runCaptured(
@@ -307,16 +321,16 @@ async function checkLedgerHookCommand(
     const version = ran.stdout.trim() || ran.stderr.trim();
     if (ran.error !== undefined || ran.code !== 0 || version.length === 0) {
       const detail = ran.error ?? (ran.code !== 0 ? `exit ${ran.code}` : "empty --version output");
-      const probed = [probe.command, ...probe.args].join(" ");
-      const scripts = referencedScripts(argv);
+      const script = probedScriptPath(argv);
+      const label = versionProbeLabel(resolved, script);
       const scriptHint =
-        scripts.length > 0
-          ? `fix ${scripts.join(", ")} or the hook command in ${configPath} so the ledger binary runs`
+        script !== undefined
+          ? `fix ${script} or the hook command in ${configPath} so the ledger binary runs`
           : `fix the hook command in ${configPath} so the ledger binary runs`;
       results.push(
-        check(`${idBase}.version`, "fail", `broken: ${probed} failed (${detail})`, {
+        check(`${idBase}.version`, "fail", `broken: ${label} --version failed (${detail})`, {
           reason: "broken",
-          path: scripts[0] ?? configPath,
+          path: script ?? configPath,
           hint: scriptHint,
         }),
       );
@@ -722,7 +736,12 @@ export async function runDoctor(opts: DoctorOptions = {}): Promise<DoctorReport>
   const codex = await checkHookConfig("codex", codexHooksPath(home, env.CODEX_HOME), home, env);
   const dsh = await checkHookConfig("dsh", dshHooksPath(home), home, env);
   checks.push(...claude.checks, ...codex.checks, ...dsh.checks);
-  checks.push(...(await checkDshPlugins(home, env, dsh.configured, opts.dshFallbackCli ?? DSH_APP_CLI)));
+  const fallbackCli =
+    opts.dshFallbackCli ??
+    (env.AGENT_TOOL_LEDGER_DSH_APP_CLI !== undefined && env.AGENT_TOOL_LEDGER_DSH_APP_CLI.length > 0
+      ? env.AGENT_TOOL_LEDGER_DSH_APP_CLI
+      : DSH_APP_CLI);
+  checks.push(...(await checkDshPlugins(home, env, dsh.configured, fallbackCli)));
 
   const configuredSources: string[] = [];
   if (claude.configured) configuredSources.push("hook:claude-code");
