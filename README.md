@@ -250,14 +250,14 @@ The same hook command works under `@deepseek-ai/dsh-hooks-codex` with a Codex `h
 ```text
 ok       claude-code.config  ledger hooks found in /tmp/atl-smoke-uJ9s95/home/.claude/settings.json
 ok       claude-code.PreToolUse.executable  executable resolves: /tmp/atl-smoke-uJ9s95/prefix/bin/agent-tool-ledger
-ok       claude-code.PreToolUse.version  ledger --version: 0.3.0
+ok       claude-code.PreToolUse.version  ledger --version: 0.4.0
 ok       claude-code.PostToolUse.executable  executable resolves: /tmp/atl-smoke-uJ9s95/prefix/bin/agent-tool-ledger
-ok       claude-code.PostToolUse.version  ledger --version: 0.3.0
+ok       claude-code.PostToolUse.version  ledger --version: 0.4.0
 ok       codex.config  ledger hooks found in /tmp/atl-smoke-uJ9s95/home/.codex/hooks.json
 ok       codex.PreToolUse.executable  executable resolves: /tmp/atl-smoke-uJ9s95/prefix/bin/agent-tool-ledger
-ok       codex.PreToolUse.version  ledger --version: 0.3.0
+ok       codex.PreToolUse.version  ledger --version: 0.4.0
 ok       codex.PostToolUse.executable  executable resolves: /tmp/atl-smoke-uJ9s95/prefix/bin/agent-tool-ledger
-ok       codex.PostToolUse.version  ledger --version: 0.3.0
+ok       codex.PostToolUse.version  ledger --version: 0.4.0
 skipped  dsh.config  not installed: /tmp/atl-smoke-uJ9s95/home/.agent-tool-ledger/dsh-hooks.json
 skipped  dsh.runtime  not installed: dsh not on PATH
 ok       ledger.hook:claude-code  last write 2027-01-01 15:27:23 (hook:claude-code)
