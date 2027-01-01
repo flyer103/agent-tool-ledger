@@ -5,15 +5,19 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.0] - 2027-01-01
 
 ### Added
 
-- `agent-tool-ledger doctor` checks configured Claude Code, Codex, and dsh hook commands, verifies the hook executable and referenced `cli.js` exist and that the ledger binary runs `--version`, compares dsh hook plugin exact peers to `dsh --version` when a dsh runtime is on `PATH` or at the macOS Desktop app CLI path, and prints the last ledger write time per harness. dsh records keep `source: hook:claude-code` and set `server` to `dsh`, so doctor reports those last writes separately from Claude Code. If `dsh-hooks.json` is configured and `dsh` cannot be found, doctor warns that the peer check was skipped. A `--version` failure names only the executable and probed script path, never other hook arguments. Each check is `ok`, `warn`, `fail`, or `skipped` (not installed), with a fix hint on failure. `--json` prints the same results. Exit 0 when every check is ok, warn, or skipped; non-zero when any check fails. No network, no MCP servers, no secrets.
+- `agent-tool-ledger doctor` checks configured Claude Code, Codex, and dsh hook commands, verifies the hook executable and referenced `cli.js` exist and that the ledger binary runs `--version`, compares dsh hook plugin exact peers to `dsh --version` when a dsh runtime is on `PATH` or at the macOS Desktop app CLI path, and prints the last ledger write time per harness. dsh records keep `source: hook:claude-code` and set `server` to `dsh`, so doctor reports those last writes separately from Claude Code. If `dsh-hooks.json` is configured and `dsh` cannot be found, doctor warns that the peer check was skipped. A `--version` failure names only the executable and probed script path, never other hook arguments. Each check is `ok`, `warn`, `fail`, or `skipped` (not installed), with a fix hint on failure. `--json` prints the same results. Exit 0 when every check is ok, warn, or skipped; non-zero when any check fails. No network, no MCP servers, no secrets. Known limit: dsh MCP tool calls keep the MCP server name in `server`, so a dsh session that only called MCP tools can still look like Claude Code (`hook:claude-code`).
+
+### Changed
+
+- README maintainer measurement wording states ledger totals recorded from 2026-12-29 to 2026-12-31, with nested calls and nested result bytes listed separately from the 3435 top-level calls and the 17,576,391-byte Context Load.
 
 ### Fixed
 
-- Piping CLI output into a consumer that closes early (`setup claude-code | head -2`, `report | head -3`) no longer prints an unhandled `EPIPE` stack trace. `EPIPE` and `EIO` on stdout or stderr are handled once at the process boundary; the process exits 141. Other write errors still surface.
+- Piping CLI output into a consumer that closes early (`setup claude-code | head -2`, `report | head -3`) no longer prints an unhandled `EPIPE` stack trace. `EPIPE` and `EIO` on stdout or stderr are handled once at the process boundary; the process exits 141 with empty stderr. Other write errors still surface.
 
 ## [0.3.0] - 2027-01-01
 
@@ -107,6 +111,7 @@ First npm release. 0.1.0 was tagged on GitHub but never published to npm.
 - `report` (human and `--json`), `init`, `--help`, and `--version`.
 - MIT license. Zero runtime dependencies.
 
+[0.4.0]: https://github.com/flyer103/agent-tool-ledger/releases/tag/v0.4.0
 [0.3.0]: https://github.com/flyer103/agent-tool-ledger/releases/tag/v0.3.0
 [0.2.2]: https://github.com/flyer103/agent-tool-ledger/releases/tag/v0.2.2
 [0.2.1]: https://github.com/flyer103/agent-tool-ledger/releases/tag/v0.2.1
