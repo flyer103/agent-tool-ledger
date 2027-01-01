@@ -26,7 +26,7 @@ agent-tool-ledger setup codex
 
 The GIF is generated from `docs/demo.tape` with [vhs](https://github.com/charmbracelet/vhs) (`sh docs/render-demo.sh`). The visible commands are `npm i -g agent-tool-ledger`, `agent-tool-ledger setup claude-code`, a labeled sample-data replay of `docs/fixtures/` (fake values only), and `agent-tool-ledger report --since 24h`. It is not a recording of a real session.
 
-On 2026-12-31 the maintainer measured one day of real usage on their own machine: 3435 tool calls, 1722 of them nested; Context Load 17,576,391 bytes (~4.39M tokens) of tool results, 11.6MB of that from nested calls; 8 secrets detected in tool results; 11 policy warnings. A single MCP search tool returned 1.33MB that day.
+As of 2026-12-31, the maintainer's ledger held real usage recorded from 2026-12-29 to 2026-12-31: 3435 top-level tool calls, plus 1722 nested calls. Context Load was 17,576,391 bytes (~4.39M tokens) of tool results, excluding a further 11.6MB from nested calls. The tool detected 8 secret findings in tool results and issued 11 policy warnings. On 2026-12-31, a single MCP search tool returned 1.33MB across 33 nested calls.
 
 ## Claude Code
 
