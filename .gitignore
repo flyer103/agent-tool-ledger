@@ -10,3 +10,4 @@ ledger.jsonl
 .env.*
 coverage/
 agent-tool-ledger.policy.json
+*.tgz

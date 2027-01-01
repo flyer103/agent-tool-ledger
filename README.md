@@ -1,148 +1,86 @@
 # agent-tool-ledger
 
-Local stdio MCP proxy that audits every tool call, enforces a JSON policy, flags leaked secrets, and shows which tool schemas are wasting context.
-
-```
-agent-tool-ledger 0.2.0
-
-window:   all time
-server:   all
-sessions: 2
-ledger:   ~/.agent-tool-ledger/ledger.jsonl
-
-Call Summary
-  calls     8
-  allowed   5
-  denied    2
-  warned    1
-  errors    1
-  latency   p50 0ms   p95 1ms
-
-  top tools
-  tool                         calls     p50  err deny
-  mock/dangerous_tool              2     n/a    0    2
-  mock/secret_tool                 2     0ms    0    0
-  mock/used_tool                   2     1ms    0    0
-  mock/error_tool                  1     1ms    1    0
-  mock/warn_tool                   1     0ms    0    0
-
-  sources
-  wrap                             8
-
-Secret Leak Findings
-  direction rule                 preview                tool
-  arg       aws_access_key_id    AKIA****MPLE           mock/used_tool
-  result    github_token         ghp_****9f2a           mock/secret_tool
-  arg       aws_access_key_id    AKIA****MPLE           mock/used_tool
-  result    github_token         ghp_****9f2a           mock/secret_tool redacted
-
-Matched Calls
-  decision tool                         preview
-  deny     mock/dangerous_tool
-  warn     mock/warn_tool
-  deny     mock/dangerous_tool
-
-Context Load
-  results   695 bytes   174 tok
-  top tools
-  tool                         calls    total     avg     max
-  mock/dangerous_tool              2       60      30      30
-  mock/secret_tool                 2       47      24      26
-  mock/used_tool                   2       34      17      17
-  mock/error_tool                  1       18      18      18
-  mock/warn_tool                   1       17      17      17
-  sessions
-  7e7f94b3-f647-4b67-a15f-9...      108 tok
-  bde2b5c8-ce8e-490c-b4cd-c...       68 tok
-  heaviest calls
-  2026-12-29 10:31:09  7e7f94b3-f647-4b67-a15f-966838bb2f87  mock/dangerous_tool  30 tok
-  2026-12-29 10:31:09  bde2b5c8-ce8e-490c-b4cd-c68cef5041d4  mock/dangerous_tool  30 tok
-  2026-12-29 10:31:09  7e7f94b3-f647-4b67-a15f-966838bb2f87  mock/secret_tool  26 tok
-  2026-12-29 10:31:09  bde2b5c8-ce8e-490c-b4cd-c68cef5041d4  mock/secret_tool  21 tok
-  2026-12-29 10:31:09  7e7f94b3-f647-4b67-a15f-966838bb2f87  mock/error_tool  18 tok
-
-Context Budget
-  mock  9 tools  762 tok/turn  reclaim 644 tok/turn
-    bloated
-      bloated_tool                    568 tok
-    unused
-      bloated_tool                    568 tok
-      dup_a                            26 tok
-      dup_b                            26 tok
-      unused_tool                      24 tok
-    duplicates
-      description duplicate description for budget tests  →  dup_a, dup_b
-```
-
-That report is the output of `agent-tool-ledger report` after the end-to-end mock session in `test/e2e.test.ts`. Latency is near zero because the upstream server is a local subprocess.
-
-```bash
-npx -y agent-tool-ledger wrap -- npx -y @modelcontextprotocol/server-filesystem /path/to/allowed
-```
-
-Point your MCP client at `agent-tool-ledger wrap` and leave the upstream server command after `--`. The proxy speaks newline-delimited JSON-RPC 2.0 on stdio, so protocol versions, notifications, and custom fields pass through. Stdout is reserved for MCP frames. Diagnostics go to stderr and the ledger.
-
-## Install
-
-Requires Node.js 20 or newer. There are no runtime dependencies.
+See which agent tools filled the context window, leaked a secret, or hit a policy rule — from a local ledger, in one report.
 
 ```bash
 npm i -g agent-tool-ledger
-agent-tool-ledger --version
 ```
 
-Or run it without a global install:
+Requires Node.js 20 or newer. No runtime dependencies. `npx -y agent-tool-ledger --help` works without a global install; hooks need `agent-tool-ledger` on `PATH`.
 
-```bash
-npx -y agent-tool-ledger --help
-```
+![Install, record a synthetic session, and print the report](docs/demo.gif)
 
-## Quickstart
+The GIF is generated from `docs/demo.tape` with [vhs](https://github.com/charmbracelet/vhs) (`sh docs/render-demo.sh`). It installs this package, replays the synthetic hook fixture in `docs/fixtures/` (fake values only), and runs `report`. It is not a recording of a real session.
 
-```bash
-agent-tool-ledger init
-agent-tool-ledger wrap --name filesystem --policy ./agent-tool-ledger.policy.json -- npx -y @modelcontextprotocol/server-filesystem "$PWD"
-agent-tool-ledger report --since 24h
-agent-tool-ledger report --json
-```
+On 2026-12-31 the maintainer measured one day of real usage on their own machine: 3435 tool calls, 1722 of them nested; Context Load 17,576,391 bytes (~4.39M tokens) of tool results, 11.6MB of that from nested calls; 8 secrets detected and redacted; 11 policy warnings. A single MCP search tool returned 1.33MB that day.
 
-Default ledger path: `~/.agent-tool-ledger/ledger.jsonl`. Override with `--ledger` or `AGENT_TOOL_LEDGER_PATH`.
+## Claude Code
 
-## MCP client config
-
-Replace the upstream command with a `wrap` invocation. Keep `--name` stable so reports group calls by server.
-
-### Claude Code
-
-`~/.claude.json` or the project `.mcp.json`:
+User-level `~/.claude/settings.json`. Create the home policy once with `agent-tool-ledger init --out "$HOME/.agent-tool-ledger/policy.json"`.
 
 ```json
 {
-  "mcpServers": {
-    "filesystem": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "agent-tool-ledger",
-        "wrap",
-        "--name",
-        "filesystem",
-        "--policy",
-        "./agent-tool-ledger.policy.json",
-        "--",
-        "npx",
-        "-y",
-        "@modelcontextprotocol/server-filesystem",
-        "/Users/me/projects"
-      ]
-    }
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agent-tool-ledger hook --dialect claude-code --policy \"$HOME/.agent-tool-ledger/policy.json\""
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agent-tool-ledger hook --dialect claude-code --policy \"$HOME/.agent-tool-ledger/policy.json\""
+          }
+        ]
+      }
+    ]
   }
 }
 ```
 
-### Cursor
+Then use Claude Code as usual and run `agent-tool-ledger report --since 24h`.
 
-`.cursor/mcp.json`:
+## Codex
+
+User-level `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`). Codex requires you to review and trust a new hook with `/hooks` before it runs.
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agent-tool-ledger hook --dialect codex --policy \"$HOME/.agent-tool-ledger/policy.json\""
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agent-tool-ledger hook --dialect codex --policy \"$HOME/.agent-tool-ledger/policy.json\""
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+## Cursor / MCP
+
+Point the MCP client at `wrap` and leave the upstream server command after `--`. Cursor uses `.cursor/mcp.json`:
 
 ```json
 {
@@ -169,15 +107,17 @@ Replace the upstream command with a `wrap` invocation. Keep `--name` stable so r
 }
 ```
 
-### Codex
-
-`~/.codex/config.toml`:
+Claude Code MCP servers can use the same `wrap` argv in `~/.claude.json` or the project `.mcp.json`. Codex MCP servers use `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.filesystem]
 command = "npx"
 args = ["-y", "agent-tool-ledger", "wrap", "--name", "filesystem", "--policy", "./agent-tool-ledger.policy.json", "--", "npx", "-y", "@modelcontextprotocol/server-filesystem", "/Users/me/projects"]
 ```
+
+The proxy speaks newline-delimited JSON-RPC 2.0 on stdio. Stdout is reserved for MCP frames. Diagnostics go to stderr and the ledger. Default ledger path: `~/.agent-tool-ledger/ledger.jsonl`. Override with `--ledger` or `AGENT_TOOL_LEDGER_PATH`.
+
+Keep `--name` stable on `wrap` so reports group calls by server.
 
 ## Use as a hook (Claude Code / Codex / dsh)
 
@@ -207,69 +147,11 @@ Hook ledger lines carry `"source": "hook:claude-code"` or `"source": "hook:codex
 
 ### Claude Code
 
-User-level `~/.claude/settings.json`:
-
-```json
-{
-  "hooks": {
-    "PreToolUse": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "agent-tool-ledger hook --dialect claude-code --policy \"$HOME/.agent-tool-ledger/policy.json\""
-          }
-        ]
-      }
-    ],
-    "PostToolUse": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "agent-tool-ledger hook --dialect claude-code --policy \"$HOME/.agent-tool-ledger/policy.json\""
-          }
-        ]
-      }
-    ]
-  }
-}
-```
-
-Project-level `.claude/settings.json` can use the `init` default instead: `--policy ./agent-tool-ledger.policy.json`.
+The first-screen snippet is the user-level `~/.claude/settings.json` config. Project-level `.claude/settings.json` can use the `init` default instead: `--policy ./agent-tool-ledger.policy.json`.
 
 ### Codex
 
-User-level `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`):
-
-```json
-{
-  "hooks": {
-    "PreToolUse": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "agent-tool-ledger hook --dialect codex --policy \"$HOME/.agent-tool-ledger/policy.json\""
-          }
-        ]
-      }
-    ],
-    "PostToolUse": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "agent-tool-ledger hook --dialect codex --policy \"$HOME/.agent-tool-ledger/policy.json\""
-          }
-        ]
-      }
-    ]
-  }
-}
-```
-
-A trusted project's `.codex/hooks.json` can use `--policy ./agent-tool-ledger.policy.json`. Codex requires you to review and trust a new hook with `/hooks` before it runs.
+The first-screen snippet is the user-level `$CODEX_HOME/hooks.json` config. A trusted project's `.codex/hooks.json` can use `--policy ./agent-tool-ledger.policy.json`. Codex requires you to review and trust a new hook with `/hooks` before it runs.
 
 ### DeepSeek Harness (dsh)
 
@@ -397,6 +279,8 @@ On `deny`, the request is not forwarded. The client receives a JSON-RPC result w
 Each ledger line is a versioned JSON object: `session_start`, `tools_catalog`, `tool_call`, `session_end`, or `policy_error`. Records may include `source` (`wrap`, `hook:claude-code`, or `hook:codex`). A `policy_error` stores the validation message and no tool arguments or secrets.
 
 A `tool_call` stores the timestamp, session, server, tool, decision, optional matched rule, duration, argument and result sizes, error flag, and secret findings. Findings keep a rule id, direction (`arg` or `result`), and a masked preview such as `ghp_****9f2a`. Raw secrets and raw arguments are not written unless `recordMatchedArgs` is enabled; then a matched call stores only a masked, truncated `argPreview` of the tool input (JSON-serialized, secret-scanner matches replaced by their masked previews, whitespace collapsed, at most 160 characters). Plain allowed calls never get that field.
+
+`report` ends with a `Suggestions` section. Each line names a concrete tool and the number behind it, then says what to do. The rules use totals the report already computes: an invalid policy, secret findings, nested errors, policy warn/deny matches, a single result of at least 32 KiB, and a tool that holds at least 40% of Context Load once that load is at least 1000 estimated tokens. At most five suggestions, ordered by impact. When nothing is actionable the section prints one `none` line. `--json` includes the same `suggestions` array.
 
 When the selected window has `tool_call` records, `report` prints a `Context Load` section from top-level `resultBytes`: total result bytes and estimated tokens (`ceil(bytes / 4)`), the top 10 tools by total estimated tokens, the top 5 sessions, and the 5 heaviest single calls with a result (`resultBytes` > 0). Nested in-sandbox calls, whose `toolUseId` contains `:ptc:` (dsh `run_code` children such as `call_xx:ptc:1`), return to the sandbox rather than the model when the parent call is present. Their result bytes appear on one `nested` line and are excluded from estimated tokens. Call counts use one row per `sessionId` + `toolUseId`. Nested calls with a parent present are listed as `nested N in-sandbox, not counted in calls`; nested deny, warn, and error counts appear on that line and do not change the parent's decision. A nested record whose parent is missing is counted as a top-level call, and its result bytes join Context Load. Secret findings and matched warnings are deduped per session, root call id (the prefix before `:ptc:`), rule, and preview. Secret rows also keep `arg`/`result` and redacted/unredacted distinct. `--json` includes the same totals, plus `summary.nested`, `summary.nestedDenied`, `summary.nestedWarned`, `summary.nestedErrors`, `contextLoad.nestedResultBytes`, and `contextLoad.nestedCalls`. Human timestamps use the process local timezone. If the window has no session records, the header counts distinct `sessionId` values from `tool_call` records. The catalog-based `Context Budget` section is unchanged. Ledger JSONL is unchanged; records without a `toolUseId` still report as separate calls.
 
