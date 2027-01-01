@@ -28,6 +28,12 @@ export interface SetupArgs {
   host: "claude-code" | "codex";
 }
 
+export interface DoctorArgs {
+  kind: "doctor";
+  json: boolean;
+  ledger?: string;
+}
+
 export type HookDialectFlag = "claude-code" | "codex";
 
 export interface HookArgs {
@@ -56,7 +62,16 @@ export interface ErrorArgs {
   message: string;
 }
 
-export type ParsedArgs = WrapArgs | ReportArgs | InitArgs | SetupArgs | HookArgs | HelpArgs | VersionArgs | ErrorArgs;
+export type ParsedArgs =
+  | WrapArgs
+  | ReportArgs
+  | InitArgs
+  | SetupArgs
+  | DoctorArgs
+  | HookArgs
+  | HelpArgs
+  | VersionArgs
+  | ErrorArgs;
 
 function takeValue(argv: string[], index: number, flag: string): { value: string; next: number } | ErrorArgs {
   const value = argv[index + 1];
@@ -77,6 +92,7 @@ export function parseArgv(argv: string[]): ParsedArgs {
   if (head === "report") return parseReport(argv.slice(1));
   if (head === "init") return parseInit(argv.slice(1));
   if (head === "setup") return parseSetup(argv.slice(1));
+  if (head === "doctor") return parseDoctor(argv.slice(1));
   if (head === "hook") return parseHook(argv.slice(1));
 
   return { kind: "error", message: `unknown command ${JSON.stringify(head)}` };
@@ -213,6 +229,35 @@ function parseSetup(argv: string[]): ParsedArgs {
     return { kind: "error", message: `unknown setup argument ${argv[1]}` };
   }
   return { kind: "setup", host };
+}
+
+function parseDoctor(argv: string[]): ParsedArgs {
+  let json = false;
+  let ledger: string | undefined;
+  let i = 0;
+
+  while (i < argv.length) {
+    const arg = argv[i]!;
+    if (arg === "--help" || arg === "-h") return { kind: "help" };
+    if (arg === "--version" || arg === "-v") return { kind: "version" };
+    if (arg === "--json") {
+      json = true;
+      i += 1;
+      continue;
+    }
+    if (arg === "--ledger") {
+      const taken = takeValue(argv, i, arg);
+      if ("kind" in taken) return taken;
+      ledger = taken.value;
+      i = taken.next + 1;
+      continue;
+    }
+    return { kind: "error", message: `unknown doctor argument ${arg}` };
+  }
+
+  const parsed: DoctorArgs = { kind: "doctor", json };
+  if (ledger !== undefined) parsed.ledger = ledger;
+  return parsed;
 }
 
 function parseHook(argv: string[]): ParsedArgs {

@@ -16,7 +16,7 @@ export interface SetupResult {
   hookCommand: string;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -59,13 +59,28 @@ function hookEntry(command: string): Record<string, unknown> {
   };
 }
 
-function hookCommands(entry: unknown): string[] {
+export function hookCommands(entry: unknown): string[] {
   if (!isRecord(entry) || !Array.isArray(entry.hooks)) return [];
   const commands: string[] = [];
   for (const hook of entry.hooks) {
     if (isRecord(hook) && typeof hook.command === "string") commands.push(hook.command);
   }
   return commands;
+}
+
+/** Walk a Claude Code / Codex / dsh `hooks` object and collect every command string. */
+export function collectHookCommands(hooks: unknown): Array<{ event: string; command: string }> {
+  if (!isRecord(hooks)) return [];
+  const collected: Array<{ event: string; command: string }> = [];
+  for (const [event, entries] of Object.entries(hooks)) {
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) {
+      for (const command of hookCommands(entry)) {
+        collected.push({ event, command });
+      }
+    }
+  }
+  return collected;
 }
 
 function isLedgerHook(entry: unknown): boolean {
@@ -85,26 +100,40 @@ function mergeHookList(existing: unknown, command: string): unknown[] {
   return kept;
 }
 
-async function readJsonObject(path: string): Promise<Record<string, unknown>> {
-  if (!(await pathExists(path))) return {};
+export type JsonObjectRead =
+  | { status: "missing" }
+  | { status: "unreadable"; error: string }
+  | { status: "parse_error"; error: string }
+  | { status: "ok"; value: Record<string, unknown> };
+
+/** Read a JSON object file, distinguishing missing, unreadable, and parse errors. */
+export async function inspectJsonObjectFile(path: string): Promise<JsonObjectRead> {
+  if (!(await pathExists(path))) return { status: "missing" };
   let raw: string;
   try {
     raw = await readFile(path, "utf8");
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    throw new Error(`cannot read ${path}: ${message}`);
+    return { status: "unreadable", error: `cannot read ${path}: ${message}` };
   }
-  if (raw.trim().length === 0) return {};
+  if (raw.trim().length === 0) return { status: "ok", value: {} };
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw) as unknown;
   } catch {
-    throw new Error(`${path} is not valid JSON`);
+    return { status: "parse_error", error: `${path} is not valid JSON` };
   }
   if (!isRecord(parsed)) {
-    throw new Error(`${path} must contain a JSON object`);
+    return { status: "parse_error", error: `${path} must contain a JSON object` };
   }
-  return parsed;
+  return { status: "ok", value: parsed };
+}
+
+async function readJsonObject(path: string): Promise<Record<string, unknown>> {
+  const read = await inspectJsonObjectFile(path);
+  if (read.status === "missing") return {};
+  if (read.status === "ok") return read.value;
+  throw new Error(read.error);
 }
 
 export function defaultPolicyPath(home = homedir()): string {
@@ -118,6 +147,14 @@ export function claudeSettingsPath(home = homedir()): string {
 export function codexHooksPath(home = homedir(), codexHome = process.env.CODEX_HOME): string {
   const root = codexHome !== undefined && codexHome.length > 0 ? codexHome : join(home, ".codex");
   return join(root, "hooks.json");
+}
+
+export function dshHooksPath(home = homedir()): string {
+  return join(home, ".agent-tool-ledger", "dsh-hooks.json");
+}
+
+export function dshHomePath(home = homedir(), dshHome = process.env.DSH_HOME): string {
+  return dshHome !== undefined && dshHome.length > 0 ? dshHome : join(home, ".dsh");
 }
 
 export async function setupHost(host: SetupHost, home = homedir()): Promise<SetupResult> {
