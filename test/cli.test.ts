@@ -35,6 +35,7 @@ test("cli help and version", async () => {
   assert.match(help.stdout, /--host <name>/);
   assert.match(help.stdout, /report/);
   assert.match(help.stdout, /init/);
+  assert.match(help.stdout, /setup claude-code\|codex/);
 
   const version = await run(["--version"]);
   assert.equal(version.code, 0);

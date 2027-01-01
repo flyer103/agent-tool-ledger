@@ -857,3 +857,278 @@ test("latest catalog per server wins and server filter applies", () => {
   assert.equal(report.context.length, 1);
   assert.equal(report.context[0]?.unused[0]?.name, "new_tool");
 });
+
+test("quiet windows print a none Suggestions line instead of omitting the section", () => {
+  const records: LedgerRecord[] = [
+    call({ tool: "read_file", ts: "2026-12-28T10:00:01.000Z", resultBytes: 40, source: "wrap" }),
+    call({ tool: "read_file", ts: "2026-12-28T10:00:02.000Z", resultBytes: 80, source: "wrap" }),
+  ];
+  const report = buildReport(records);
+  assert.deepEqual(report.suggestions, []);
+  const text = formatReport(report, "/tmp/ledger.jsonl");
+  assert.match(text, /Suggestions/);
+  assert.match(
+    text,
+    /none — no secrets, policy matches, nested errors, oversized results, or dominant context load in this window/,
+  );
+});
+
+test("report suggestions name the tool and the number, ordered by impact, capped at 5", () => {
+  const bulky = 40_000;
+  const records: LedgerRecord[] = [
+    call({
+      tool: "web_search",
+      ts: "2026-12-31T10:00:01.000Z",
+      server: "search",
+      resultBytes: bulky,
+      source: "wrap",
+    }),
+    call({
+      tool: "web_search",
+      ts: "2026-12-31T10:00:02.000Z",
+      server: "search",
+      resultBytes: 8_000,
+      source: "wrap",
+    }),
+    call({
+      tool: "read_file",
+      ts: "2026-12-31T10:00:03.000Z",
+      server: "fs",
+      resultBytes: 200,
+      source: "wrap",
+    }),
+    call({
+      tool: "secret_tool",
+      ts: "2026-12-31T10:00:04.000Z",
+      server: "mock",
+      resultBytes: 40,
+      source: "wrap",
+      secretFindings: [{ ruleId: "github_token", direction: "result", preview: "ghp_****9f2a" }],
+    }),
+    call({
+      tool: "warn_tool",
+      ts: "2026-12-31T10:00:05.000Z",
+      server: "mock",
+      decision: "warn",
+      matchedRule: "warn-warn-tool",
+      resultBytes: 20,
+      source: "wrap",
+    }),
+    call({
+      tool: "run_code",
+      ts: "2026-12-31T10:00:07.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      resultBytes: 100,
+      source: "hook:claude-code",
+      toolUseId: "call_parent",
+    }),
+    call({
+      tool: "bash",
+      ts: "2026-12-31T10:00:08.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      resultBytes: 80,
+      isError: true,
+      source: "hook:claude-code",
+      toolUseId: "call_parent:ptc:1",
+    }),
+    call({
+      tool: "bash",
+      ts: "2026-12-31T10:00:09.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      resultBytes: 40,
+      isError: true,
+      source: "hook:claude-code",
+      toolUseId: "call_parent:ptc:2",
+    }),
+    {
+      v: 1,
+      type: "policy_error",
+      ts: "2026-12-31T10:00:00.000Z",
+      sessionId: "hook",
+      server: "claude-code",
+      message: "policy.json: unknown field \"patterns\"",
+      source: "hook:claude-code",
+    },
+  ];
+
+  const report = buildReport(records);
+  assert.ok(report.suggestions.length <= 5);
+  assert.equal(report.suggestions[0]?.kind, "policy_invalid");
+  assert.match(report.suggestions[0]?.text ?? "", /unknown field "patterns"/);
+  assert.equal(report.suggestions[1]?.kind, "secret");
+  assert.match(report.suggestions[1]?.text ?? "", /mock\/secret_tool/);
+  assert.match(report.suggestions[1]?.text ?? "", /1 secret/);
+  assert.match(report.suggestions[1]?.text ?? "", /Add --redact-secrets to the hook command/);
+  assert.match(report.suggestions[1]?.text ?? "", /rotate the exposed key/);
+
+  const nested = report.suggestions.find((row) => row.kind === "nested_error");
+  assert.ok(nested);
+  assert.match(nested?.text ?? "", /dsh\/bash inside dsh\/run_code/);
+  assert.match(nested?.text ?? "", /2 nested errors/);
+
+  const policyMatch = report.suggestions.find((row) => row.kind === "policy_match");
+  assert.ok(policyMatch);
+  assert.match(policyMatch?.text ?? "", /mock\/warn_tool matched rule warn-warn-tool 1 time \(warn\)/);
+  assert.match(policyMatch?.text ?? "", /Tighten it to deny or narrow its pattern/);
+
+  const oversized = report.suggestions.find((row) => row.kind === "oversized_result");
+  assert.ok(oversized);
+  assert.match(oversized?.text ?? "", /search\/web_search/);
+  assert.match(oversized?.text ?? "", /40000 bytes/);
+  assert.match(oversized?.text ?? "", /10000 tok/);
+
+  const text = formatReport(report, "/tmp/ledger.jsonl");
+  assert.match(text, /Suggestions/);
+  for (const suggestion of report.suggestions) {
+    assert.equal(text.includes(suggestion.text), true);
+  }
+  assert.equal(text.includes("none — no secrets"), false);
+
+  const again = buildReport(records);
+  assert.deepEqual(
+    again.suggestions.map((row) => row.text),
+    report.suggestions.map((row) => row.text),
+  );
+});
+
+test("a tool that dominates Context Load is suggested when no single result is oversized", () => {
+  const records: LedgerRecord[] = [
+    call({
+      tool: "web_search",
+      ts: "2026-12-31T11:00:01.000Z",
+      server: "search",
+      resultBytes: 6_000,
+      source: "wrap",
+    }),
+    call({
+      tool: "web_search",
+      ts: "2026-12-31T11:00:02.000Z",
+      server: "search",
+      resultBytes: 6_000,
+      source: "wrap",
+    }),
+    call({
+      tool: "read_file",
+      ts: "2026-12-31T11:00:03.000Z",
+      server: "fs",
+      resultBytes: 400,
+      source: "wrap",
+    }),
+  ];
+  const report = buildReport(records);
+  assert.equal(report.contextLoad?.resultBytes, 12_400);
+  assert.ok((report.contextLoad?.estTokens ?? 0) >= 1000);
+  const dominant = report.suggestions.find((row) => row.kind === "context_load");
+  assert.ok(dominant);
+  assert.match(dominant?.text ?? "", /search\/web_search/);
+  assert.match(dominant?.text ?? "", /12000 bytes/);
+  assert.match(dominant?.text ?? "", /97% of Context Load/);
+  assert.match(dominant?.text ?? "", /Limit its output, paginate, or disable it in that client/);
+  const text = formatReport(report, "/tmp/ledger.jsonl");
+  assert.match(text, /search\/web_search accounts for 12000 bytes/);
+});
+
+test("suggestions keep the five highest-impact lines", () => {
+  const records: LedgerRecord[] = [
+    {
+      v: 1,
+      type: "policy_error",
+      ts: "2026-12-31T13:00:00.000Z",
+      sessionId: "hook",
+      server: "claude-code",
+      message: "policy.json: invalid",
+    },
+    call({
+      tool: "secret_a",
+      ts: "2026-12-31T13:00:01.000Z",
+      server: "mock",
+      secretFindings: [{ ruleId: "github_token", direction: "result", preview: "ghp_****aaaa" }],
+    }),
+    call({
+      tool: "secret_b",
+      ts: "2026-12-31T13:00:02.000Z",
+      server: "mock",
+      secretFindings: [{ ruleId: "github_token", direction: "result", preview: "ghp_****bbbb" }],
+    }),
+    call({
+      tool: "run_code",
+      ts: "2026-12-31T13:00:03.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      resultBytes: 40,
+      source: "hook:claude-code",
+      toolUseId: "call_cap",
+    }),
+    call({
+      tool: "bash",
+      ts: "2026-12-31T13:00:04.000Z",
+      sessionId: "dsh-a",
+      server: "dsh",
+      resultBytes: 20,
+      isError: true,
+      source: "hook:claude-code",
+      toolUseId: "call_cap:ptc:1",
+    }),
+    call({
+      tool: "warn_tool",
+      ts: "2026-12-31T13:00:05.000Z",
+      server: "mock",
+      decision: "warn",
+      matchedRule: "warn-warn-tool",
+      resultBytes: 12,
+    }),
+    call({
+      tool: "web_search",
+      ts: "2026-12-31T13:00:06.000Z",
+      server: "search",
+      resultBytes: 40_000,
+    }),
+  ];
+  const report = buildReport(records);
+  assert.equal(report.suggestions.length, 5);
+  assert.deepEqual(
+    report.suggestions.map((row) => row.kind),
+    ["policy_invalid", "secret", "secret", "nested_error", "policy_match"],
+  );
+  assert.equal(
+    report.suggestions.some((row) => row.kind === "oversized_result"),
+    false,
+  );
+});
+
+test("policy suggestions say when the matched rule id was not recorded", () => {
+  const records: LedgerRecord[] = [
+    call({
+      tool: "warn_tool",
+      ts: "2026-12-31T14:00:01.000Z",
+      server: "mock",
+      decision: "warn",
+      resultBytes: 12,
+    }),
+  ];
+  const report = buildReport(records);
+  assert.equal(report.suggestions[0]?.kind, "policy_match");
+  assert.match(report.suggestions[0]?.text ?? "", /rule id not recorded/);
+  assert.match(report.suggestions[0]?.text ?? "", /1 time \(warn\)/);
+});
+
+test("redacted secrets still suggest rotating the key", () => {
+  const records: LedgerRecord[] = [
+    call({
+      tool: "secret_tool",
+      ts: "2026-12-31T12:00:01.000Z",
+      server: "mock",
+      resultBytes: 40,
+      secretFindings: [{ ruleId: "github_token", direction: "result", preview: "ghp_****9f2a", redacted: true }],
+    }),
+  ];
+  const report = buildReport(records);
+  assert.equal(report.suggestions.length, 1);
+  assert.equal(report.suggestions[0]?.kind, "secret");
+  assert.match(report.suggestions[0]?.text ?? "", /all redacted in results/);
+  assert.match(report.suggestions[0]?.text ?? "", /Rotate the exposed key/);
+  assert.equal((report.suggestions[0]?.text ?? "").includes("--redact-secrets"), false);
+});

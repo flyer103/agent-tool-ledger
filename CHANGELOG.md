@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `report` ends with a `Suggestions` section. Each line names a concrete tool and the number behind it, then says what to do. Rules use data the report already computes: invalid policy, secret findings, nested errors, policy warn/deny matches, a single result of at least 32 KiB, and a tool that holds at least 40% of Context Load once that load is at least 1000 estimated tokens. Policy-match lines name the recorded rule id and count. Nested-error lines name the parent tool when the parent call is present. Unredacted-secret lines say to add `--redact-secrets` to the hook command. At most 5 suggestions, ordered by impact. When nothing is actionable the section prints one `none` line. `--json` includes the same `suggestions` array. Deterministic; no LLM calls and no network.
+- README first screen: one-sentence value prop, `npm i -g agent-tool-ledger`, a vhs demo of install → record → report against a synthetic fixture, and copy-paste Claude Code, Codex, and Cursor/MCP snippets. The 2026-12-31 maintainer measurement is stated as that day's ledger totals.
+- `agent-tool-ledger setup claude-code|codex` writes the home policy if missing and merges the user-level hook config. Empty `~/.claude` and `~/.codex` directories are created. The written policy is the same starter policy as `init`. `scripts/smoke-onboarding.sh` packs the tarball, installs it into an empty HOME, runs setup, asserts that a Claude Code `Bash` `rm -rf /tmp/x` PreToolUse is denied, and replays documented Claude Code and Codex hook payloads.
+
 ## [0.2.2] - 2027-01-01
 
 ### Fixed

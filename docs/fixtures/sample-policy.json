@@ -1,0 +1,28 @@
+{
+  "defaultAction": "allow",
+  "secretAction": "warn",
+  "failClosed": false,
+  "recordMatchedArgs": false,
+  "rules": [
+    {
+      "id": "deny-destructive-shell",
+      "tool": "*shell*",
+      "argPatterns": [
+        "\\brm\\s+-rf\\b",
+        "\\bmkfs\\b",
+        "\\bdd\\s+if="
+      ],
+      "action": "deny",
+      "reason": "Destructive shell command"
+    },
+    {
+      "id": "warn-rm",
+      "tool": "Bash",
+      "argPatterns": [
+        "\\brm\\s+-rf\\b"
+      ],
+      "action": "warn",
+      "reason": "Recursive delete"
+    }
+  ]
+}
