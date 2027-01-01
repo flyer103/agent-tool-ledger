@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `report` ends with a `Suggestions` section. Each line names a concrete tool and the number behind it, then says what to do. Rules use data the report already computes: invalid policy, secret findings, nested errors, policy warn/deny matches, a single result of at least 32 KiB, and a tool that holds at least 40% of Context Load once that load is at least 1000 estimated tokens. At most 5 suggestions, ordered by impact. When nothing is actionable the section prints one `none` line. `--json` includes the same `suggestions` array. Deterministic; no LLM calls and no network.
+
 ## [0.2.2] - 2027-01-01
 
 ### Fixed

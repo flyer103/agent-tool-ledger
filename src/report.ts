@@ -94,6 +94,41 @@ export interface ContextServer {
   duplicates: DuplicateGroup[];
 }
 
+/**
+ * Why a suggestion fired. Each kind is derived from numbers `buildReport`
+ * already computes: policy errors, secret rows, nested errors, matched
+ * warn/deny rows, and Context Load bytes/tokens.
+ */
+export type SuggestionKind =
+  | "policy_invalid"
+  | "secret"
+  | "nested_error"
+  | "policy_match"
+  | "oversized_result"
+  | "context_load";
+
+/**
+ * One actionable next step. `text` is the single human line: it names the
+ * concrete tool when there is one, the number behind the finding, and what
+ * to do. `impact` orders the list (higher first). The report keeps at most
+ * `MAX_SUGGESTIONS`.
+ */
+export interface Suggestion {
+  kind: SuggestionKind;
+  impact: number;
+  server: string | null;
+  tool: string | null;
+  text: string;
+}
+
+/** A single tool result at or above this size is worth capping or paging. 32 KiB ≈ 8k tokens. */
+export const OVERSIZED_RESULT_BYTES = 32 * 1024;
+/** A tool is dominant when it holds at least this share of Context Load tokens. */
+export const DOMINANT_CONTEXT_SHARE = 0.4;
+/** Skip dominance advice until Context Load is large enough to act on. */
+export const DOMINANT_MIN_TOKENS = 1000;
+export const MAX_SUGGESTIONS = 5;
+
 export interface Report {
   version: string;
   generatedAt: string;
@@ -123,6 +158,7 @@ export interface Report {
   contextLoad: ContextLoad | null;
   context: ContextServer[];
   policyErrors: string[];
+  suggestions: Suggestion[];
 }
 
 /** Nearest-rank percentile. `p` is 0-100. */
@@ -266,6 +302,209 @@ function countSessions(records: LedgerRecord[], calls: ToolCallRecord[]): number
   const starts = records.filter((record) => record.type === "session_start").length;
   if (starts > 0) return starts;
   return new Set(calls.map((call) => call.sessionId)).size;
+}
+
+function toolLabel(server: string, tool: string): string {
+  return `${server}/${tool}`;
+}
+
+function plural(count: number, singular: string, pluralForm = `${singular}s`): string {
+  return count === 1 ? singular : pluralForm;
+}
+
+interface ToolLoadTotals {
+  server: string;
+  tool: string;
+  calls: number;
+  totalBytes: number;
+  totalEstTokens: number;
+  maxBytes: number;
+  maxEstTokens: number;
+}
+
+function collectToolLoad(calls: ToolCallRecord[]): ToolLoadTotals[] {
+  const buckets = new Map<string, ToolLoadTotals>();
+  for (const call of calls) {
+    const key = `${call.server}\0${call.tool}`;
+    const tokens = estTokensFromBytes(call.resultBytes);
+    const bucket = buckets.get(key) ?? {
+      server: call.server,
+      tool: call.tool,
+      calls: 0,
+      totalBytes: 0,
+      totalEstTokens: 0,
+      maxBytes: 0,
+      maxEstTokens: 0,
+    };
+    bucket.calls += 1;
+    bucket.totalBytes += call.resultBytes;
+    bucket.totalEstTokens += tokens;
+    bucket.maxBytes = Math.max(bucket.maxBytes, call.resultBytes);
+    bucket.maxEstTokens = Math.max(bucket.maxEstTokens, tokens);
+    buckets.set(key, bucket);
+  }
+  return [...buckets.values()].sort(
+    (a, b) =>
+      b.totalEstTokens - a.totalEstTokens || a.server.localeCompare(b.server) || a.tool.localeCompare(b.tool),
+  );
+}
+
+/**
+ * Deterministic next steps from report totals. No LLM, no network.
+ * Empty means nothing in this window is actionable.
+ */
+export function buildSuggestions(input: {
+  policyErrors: string[];
+  secrets: SecretRow[];
+  matched: MatchedCallRow[];
+  nestedCalls: ToolCallRecord[];
+  loadCalls: ToolCallRecord[];
+  contextLoad: ContextLoad | null;
+}): Suggestion[] {
+  const suggestions: Suggestion[] = [];
+
+  for (const message of input.policyErrors) {
+    suggestions.push({
+      kind: "policy_invalid",
+      impact: 1100,
+      server: null,
+      tool: null,
+      text: `Policy is invalid (${message}). Fix the policy file; rules were not enforced.`,
+    });
+  }
+
+  const secretsByTool = new Map<
+    string,
+    { server: string; tool: string; count: number; unredacted: number; rules: Set<string> }
+  >();
+  for (const finding of input.secrets) {
+    const key = `${finding.server}\0${finding.tool}`;
+    const bucket = secretsByTool.get(key) ?? {
+      server: finding.server,
+      tool: finding.tool,
+      count: 0,
+      unredacted: 0,
+      rules: new Set<string>(),
+    };
+    bucket.count += 1;
+    if (!finding.redacted) bucket.unredacted += 1;
+    bucket.rules.add(finding.ruleId);
+    secretsByTool.set(key, bucket);
+  }
+  for (const bucket of secretsByTool.values()) {
+    const rules = [...bucket.rules].sort().join(", ");
+    const name = toolLabel(bucket.server, bucket.tool);
+    const leak = `${bucket.count} ${plural(bucket.count, "secret")} (${rules})`;
+    const text =
+      bucket.unredacted > 0
+        ? `${name} leaked ${leak}; ${bucket.unredacted} still unredacted. Pass --redact-secrets and rotate the exposed key.`
+        : `${name} leaked ${leak}, all redacted in results. Rotate the exposed key.`;
+    suggestions.push({
+      kind: "secret",
+      impact: (bucket.unredacted > 0 ? 1000 : 850) + bucket.count,
+      server: bucket.server,
+      tool: bucket.tool,
+      text,
+    });
+  }
+
+  const nestedErrors = new Map<string, { server: string; tool: string; count: number }>();
+  for (const call of input.nestedCalls) {
+    if (!call.isError || call.decision === "deny") continue;
+    const key = `${call.server}\0${call.tool}`;
+    const bucket = nestedErrors.get(key) ?? { server: call.server, tool: call.tool, count: 0 };
+    bucket.count += 1;
+    nestedErrors.set(key, bucket);
+  }
+  for (const bucket of nestedErrors.values()) {
+    const name = toolLabel(bucket.server, bucket.tool);
+    suggestions.push({
+      kind: "nested_error",
+      impact: 700 + bucket.count,
+      server: bucket.server,
+      tool: bucket.tool,
+      text: `${name} had ${bucket.count} nested ${plural(bucket.count, "error")}. Inspect that tool's in-sandbox failures.`,
+    });
+  }
+
+  const matchesByTool = new Map<
+    string,
+    { server: string; tool: string; denied: number; warned: number }
+  >();
+  for (const row of input.matched) {
+    if (row.decision !== "deny" && row.decision !== "warn" && row.decision !== "ask") continue;
+    const key = `${row.server}\0${row.tool}`;
+    const bucket = matchesByTool.get(key) ?? { server: row.server, tool: row.tool, denied: 0, warned: 0 };
+    if (row.decision === "deny" || row.decision === "ask") bucket.denied += 1;
+    else bucket.warned += 1;
+    matchesByTool.set(key, bucket);
+  }
+  for (const bucket of matchesByTool.values()) {
+    const name = toolLabel(bucket.server, bucket.tool);
+    const parts: string[] = [];
+    if (bucket.denied > 0) parts.push(`${bucket.denied} ${plural(bucket.denied, "deny", "denies")}`);
+    if (bucket.warned > 0) parts.push(`${bucket.warned} policy ${plural(bucket.warned, "warning")}`);
+    const impact = bucket.denied > 0 ? 550 + bucket.denied + bucket.warned : 450 + bucket.warned;
+    suggestions.push({
+      kind: "policy_match",
+      impact,
+      server: bucket.server,
+      tool: bucket.tool,
+      text: `${name} matched ${parts.join(" and ")}. Review the matched rules or the calls that triggered them.`,
+    });
+  }
+
+  const toolLoad = collectToolLoad(input.loadCalls);
+  const oversizedTools = new Set<string>();
+  for (const bucket of toolLoad) {
+    if (bucket.maxBytes < OVERSIZED_RESULT_BYTES) continue;
+    oversizedTools.add(`${bucket.server}\0${bucket.tool}`);
+    const name = toolLabel(bucket.server, bucket.tool);
+    suggestions.push({
+      kind: "oversized_result",
+      impact: 300 + bucket.maxEstTokens,
+      server: bucket.server,
+      tool: bucket.tool,
+      text: `${name} returned ${bucket.maxBytes} bytes (${bucket.maxEstTokens} tok) in one call. Limit that tool's output or paginate.`,
+    });
+  }
+
+  const totalTokens = input.contextLoad?.estTokens ?? 0;
+  const totalBytes = input.contextLoad?.resultBytes ?? 0;
+  if (totalTokens >= DOMINANT_MIN_TOKENS && totalBytes > 0) {
+    for (const bucket of toolLoad) {
+      const share = bucket.totalBytes / totalBytes;
+      if (share < DOMINANT_CONTEXT_SHARE) continue;
+      if (oversizedTools.has(`${bucket.server}\0${bucket.tool}`)) continue;
+      const name = toolLabel(bucket.server, bucket.tool);
+      const pct = Math.round(share * 100);
+      suggestions.push({
+        kind: "context_load",
+        impact: 200 + pct,
+        server: bucket.server,
+        tool: bucket.tool,
+        text: `${name} accounts for ${bucket.totalBytes} bytes (${pct}% of Context Load) across ${bucket.calls} ${plural(bucket.calls, "call")}. Limit its output, paginate, or disable it in that client.`,
+      });
+    }
+  }
+
+  const kindRank: Record<SuggestionKind, number> = {
+    policy_invalid: 0,
+    secret: 1,
+    nested_error: 2,
+    policy_match: 3,
+    oversized_result: 4,
+    context_load: 5,
+  };
+  suggestions.sort(
+    (a, b) =>
+      kindRank[a.kind] - kindRank[b.kind] ||
+      b.impact - a.impact ||
+      (a.server ?? "").localeCompare(b.server ?? "") ||
+      (a.tool ?? "").localeCompare(b.tool ?? "") ||
+      a.text.localeCompare(b.text),
+  );
+  return suggestions.slice(0, MAX_SUGGESTIONS);
 }
 
 export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}): Report {
@@ -555,6 +794,14 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
     contextLoad,
     context,
     policyErrors,
+    suggestions: buildSuggestions({
+      policyErrors,
+      secrets,
+      matched,
+      nestedCalls,
+      loadCalls,
+      contextLoad,
+    }),
   };
 }
 
@@ -739,6 +986,18 @@ export function formatReport(report: Report, ledgerPath: string): string {
           lines.push(`      ${group.kind} ${group.value}  →  ${group.tools.join(", ")}`);
         }
       }
+    }
+  }
+
+  lines.push("");
+  lines.push("Suggestions");
+  if (report.suggestions.length === 0) {
+    lines.push(
+      "  none — no secrets, policy matches, nested errors, oversized results, or dominant context load in this window",
+    );
+  } else {
+    for (const suggestion of report.suggestions) {
+      lines.push(`  ${suggestion.text}`);
     }
   }
 
