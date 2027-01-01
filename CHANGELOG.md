@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.2.2] - unreleased
+## [0.2.2] - 2027-01-01
 
 ### Fixed
 
@@ -91,6 +91,7 @@ First npm release. 0.1.0 was tagged on GitHub but never published to npm.
 - `report` (human and `--json`), `init`, `--help`, and `--version`.
 - MIT license. Zero runtime dependencies.
 
+[0.2.2]: https://github.com/flyer103/agent-tool-ledger/releases/tag/v0.2.2
 [0.2.1]: https://github.com/flyer103/agent-tool-ledger/releases/tag/v0.2.1
 [0.2.0]: https://github.com/flyer103/agent-tool-ledger/releases/tag/v0.2.0
 [0.1.0]: https://github.com/flyer103/agent-tool-ledger/releases/tag/v0.1.0
