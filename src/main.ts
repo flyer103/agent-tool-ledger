@@ -6,7 +6,8 @@ import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { constants } from "node:fs";
 
-import { parseArgv, type HookArgs, type InitArgs, type ReportArgs, type WrapArgs } from "./args.js";
+import { parseArgv, type HookArgs, type InitArgs, type ReportArgs, type SetupArgs, type WrapArgs } from "./args.js";
+import { setupHost } from "./setup.js";
 import { handleHookEvent } from "./hook.js";
 import { openLedger, readLedger } from "./ledger.js";
 import {
@@ -31,6 +32,7 @@ Usage:
   agent-tool-ledger hook [options]
   agent-tool-ledger report [options]
   agent-tool-ledger init [options]
+  agent-tool-ledger setup claude-code|codex
 
 Wrap:
   --name <server>      Server name recorded in the ledger (default: command name)
@@ -55,6 +57,10 @@ Hook:
 Init:
   --out <path>         Output path (default: ./agent-tool-ledger.policy.json)
   --force              Overwrite an existing file
+
+Setup:
+  claude-code          Write ~/.agent-tool-ledger/policy.json if missing and merge hooks into ~/.claude/settings.json
+  codex                Write the home policy if missing and merge hooks into $CODEX_HOME/hooks.json (default ~/.codex/hooks.json)
 
 Stdout of wrap is reserved for MCP JSON-RPC frames. Diagnostics go to stderr.
 `;
@@ -412,6 +418,23 @@ async function runHook(opts: HookArgs): Promise<number> {
   }
 }
 
+async function runSetup(opts: SetupArgs): Promise<number> {
+  try {
+    const result = await setupHost(opts.host);
+    if (result.wrotePolicy) process.stdout.write(`wrote ${result.policyPath}\n`);
+    else process.stdout.write(`kept existing ${result.policyPath}\n`);
+    if (result.wroteConfig) process.stdout.write(`updated ${result.configPath}\n`);
+    else process.stdout.write(`already configured ${result.configPath}\n`);
+    process.stdout.write(`hook: ${result.hookCommand}\n`);
+    process.stdout.write("next: use the client, then run agent-tool-ledger report --since 24h\n");
+    return 0;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`agent-tool-ledger: ${message}\n`);
+    return 1;
+  }
+}
+
 async function runInit(opts: InitArgs): Promise<number> {
   const out = resolve(opts.out ?? "agent-tool-ledger.policy.json");
   if (!opts.force && (await pathExists(out))) {
@@ -441,6 +464,7 @@ export async function main(argv: string[]): Promise<number> {
     return argv[2] === "hook" ? 1 : 2;
   }
   if (parsed.kind === "init") return runInit(parsed);
+  if (parsed.kind === "setup") return runSetup(parsed);
   if (parsed.kind === "report") return runReport(parsed);
   if (parsed.kind === "hook") return runHook(parsed);
   return runWrap(parsed);

@@ -23,6 +23,11 @@ export interface InitArgs {
   force: boolean;
 }
 
+export interface SetupArgs {
+  kind: "setup";
+  host: "claude-code" | "codex";
+}
+
 export type HookDialectFlag = "claude-code" | "codex";
 
 export interface HookArgs {
@@ -51,7 +56,7 @@ export interface ErrorArgs {
   message: string;
 }
 
-export type ParsedArgs = WrapArgs | ReportArgs | InitArgs | HookArgs | HelpArgs | VersionArgs | ErrorArgs;
+export type ParsedArgs = WrapArgs | ReportArgs | InitArgs | SetupArgs | HookArgs | HelpArgs | VersionArgs | ErrorArgs;
 
 function takeValue(argv: string[], index: number, flag: string): { value: string; next: number } | ErrorArgs {
   const value = argv[index + 1];
@@ -71,6 +76,7 @@ export function parseArgv(argv: string[]): ParsedArgs {
   if (head === "wrap") return parseWrap(argv.slice(1));
   if (head === "report") return parseReport(argv.slice(1));
   if (head === "init") return parseInit(argv.slice(1));
+  if (head === "setup") return parseSetup(argv.slice(1));
   if (head === "hook") return parseHook(argv.slice(1));
 
   return { kind: "error", message: `unknown command ${JSON.stringify(head)}` };
@@ -192,6 +198,21 @@ function parseInit(argv: string[]): ParsedArgs {
   const parsed: InitArgs = { kind: "init", force };
   if (out !== undefined) parsed.out = out;
   return parsed;
+}
+
+function parseSetup(argv: string[]): ParsedArgs {
+  if (argv.length === 0) {
+    return { kind: "error", message: "setup requires claude-code or codex" };
+  }
+  const host = argv[0];
+  if (host === "--help" || host === "-h") return { kind: "help" };
+  if (host !== "claude-code" && host !== "codex") {
+    return { kind: "error", message: `setup host must be claude-code or codex` };
+  }
+  if (argv.length > 1) {
+    return { kind: "error", message: `unknown setup argument ${argv[1]}` };
+  }
+  return { kind: "setup", host };
 }
 
 function parseHook(argv: string[]): ParsedArgs {

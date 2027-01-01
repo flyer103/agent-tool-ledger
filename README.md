@@ -8,6 +8,20 @@ npm i -g agent-tool-ledger
 
 Requires Node.js 20 or newer. No runtime dependencies. `npx -y agent-tool-ledger --help` works without a global install; hooks need `agent-tool-ledger` on `PATH`.
 
+Claude Code, one command after install:
+
+```bash
+agent-tool-ledger setup claude-code
+```
+
+Codex:
+
+```bash
+agent-tool-ledger setup codex
+```
+
+`setup` writes `~/.agent-tool-ledger/policy.json` if it is missing and merges the hook into the user config. Existing policy files and unrelated hooks stay in place.
+
 ![Install, record a synthetic session, and print the report](docs/demo.gif)
 
 The GIF is generated from `docs/demo.tape` with [vhs](https://github.com/charmbracelet/vhs) (`sh docs/render-demo.sh`). It installs this package, replays the synthetic hook fixture in `docs/fixtures/` (fake values only), and runs `report`. It is not a recording of a real session.
@@ -16,7 +30,7 @@ On 2026-12-31 the maintainer measured one day of real usage on their own machine
 
 ## Claude Code
 
-User-level `~/.claude/settings.json`. Create the home policy once with `agent-tool-ledger init --out "$HOME/.agent-tool-ledger/policy.json"`.
+`agent-tool-ledger setup claude-code` writes this user-level `~/.claude/settings.json` config. To paste it by hand instead:
 
 ```json
 {
@@ -49,7 +63,7 @@ Then use Claude Code as usual and run `agent-tool-ledger report --since 24h`.
 
 ## Codex
 
-User-level `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`). Codex requires you to review and trust a new hook with `/hooks` before it runs.
+`agent-tool-ledger setup codex` writes this user-level `$CODEX_HOME/hooks.json` config (default `~/.codex/hooks.json`). Codex requires you to review and trust a new hook with `/hooks` before it runs. To paste it by hand instead:
 
 ```json
 {
@@ -307,6 +321,7 @@ npm ci
 npm run typecheck
 npm run build
 npm test
+sh scripts/smoke-onboarding.sh
 ```
 
 `npm ci` runs `prepare`, which builds `dist/`. Registry installs of the published tarball do not run `prepare`; that tarball already contains `dist/`.
