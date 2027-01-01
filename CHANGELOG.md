@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2027-01-01
+
 ### Changed
 
 - `prepare` runs `npm run build` on `npm ci` / `npm install` in the repo, so `dist/cli.js` exists before `npm publish` reads the `bin` field. `prepublishOnly` typechecks and fails if `dist/cli.js` is missing or stale, instead of building after npm has already normalized the manifest.
@@ -65,5 +67,6 @@ First npm release. 0.1.0 was tagged on GitHub but never published to npm.
 - `report` (human and `--json`), `init`, `--help`, and `--version`.
 - MIT license. Zero runtime dependencies.
 
+[0.2.1]: https://github.com/flyer103/agent-tool-ledger/releases/tag/v0.2.1
 [0.2.0]: https://github.com/flyer103/agent-tool-ledger/releases/tag/v0.2.0
 [0.1.0]: https://github.com/flyer103/agent-tool-ledger/releases/tag/v0.1.0
