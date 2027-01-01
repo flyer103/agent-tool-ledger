@@ -12,8 +12,8 @@ import { openLedger, readLedger } from "./ledger.js";
 import {
   allowAllPolicy,
   isPolicyLoadFailure,
-  loadPolicyFile,
-  loadPolicyFileOrFailure,
+  loadPolicyFileWithWarnings,
+  loadPolicyFileOrFailureWithWarnings,
   STARTER_POLICY,
   type CompiledPolicy,
 } from "./policy.js";
@@ -117,7 +117,13 @@ async function runWrap(opts: WrapArgs): Promise<number> {
   const policyPath = resolvePolicyPath(opts.policy);
   let policy: CompiledPolicy;
   try {
-    policy = policyPath !== undefined ? await loadPolicyFile(policyPath) : allowAllPolicy();
+    if (policyPath !== undefined) {
+      const loaded = await loadPolicyFileWithWarnings(policyPath);
+      policy = loaded.policy;
+      for (const warning of loaded.warnings) log(warning);
+    } else {
+      policy = allowAllPolicy();
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     process.stderr.write(`agent-tool-ledger: ${message}\n`);
@@ -292,7 +298,8 @@ async function runReport(opts: ReportArgs): Promise<number> {
   const policyPath = resolvePolicyPath(opts.policy);
   if (policyPath !== undefined) {
     try {
-      await loadPolicyFile(policyPath);
+      const loaded = await loadPolicyFileWithWarnings(policyPath);
+      for (const warning of loaded.warnings) log(warning);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       process.stderr.write(`agent-tool-ledger: ${message}\n`);
@@ -363,12 +370,13 @@ async function runHook(opts: HookArgs): Promise<number> {
     let policy: CompiledPolicy = allowAllPolicy();
     let policyError: string | undefined;
     if (policyPath !== undefined) {
-      const loaded = await loadPolicyFileOrFailure(policyPath);
-      if (isPolicyLoadFailure(loaded)) {
-        policyError = loaded.error;
-        policy = { ...allowAllPolicy(), failClosed: loaded.failClosed };
+      const loaded = await loadPolicyFileOrFailureWithWarnings(policyPath);
+      if (isPolicyLoadFailure(loaded.result)) {
+        policyError = loaded.result.error;
+        policy = { ...allowAllPolicy(), failClosed: loaded.result.failClosed };
       } else {
-        policy = loaded;
+        policy = loaded.result;
+        for (const warning of loaded.warnings) log(warning);
       }
     }
 
