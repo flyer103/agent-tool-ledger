@@ -425,6 +425,8 @@ npm run build
 npm test
 ```
 
+`npm ci` runs `prepare`, which builds `dist/`. Registry installs of the published tarball do not run `prepare`; that tarball already contains `dist/`.
+
 ## Releasing
 
 1. Bump `version` in `package.json`, move the `[Unreleased]` changelog notes into that version, and merge to `main`.
@@ -435,7 +437,7 @@ npm test
 npm ci && npm test && npm publish --access public
 ```
 
-`prepublishOnly` runs typecheck and build before publish, so a checkout without `dist/` still ships the CLI (`bin` is `dist/cli.js`). npm staged publishing for a brand-new package creates a `0.0.0-stage` placeholder on the registry; that placeholder is not a real release.
+`npm ci` must run first: npm reads and normalizes `bin` (`dist/cli.js`) before `prepublishOnly`, so `dist/` has to exist before `npm publish`. `prepare` builds `dist/` during `npm ci`. `prepublishOnly` typechecks and fails if `dist/cli.js` is missing or older than `src/` or `tsconfig.json`. npm staged publishing for a brand-new package creates a `0.0.0-stage` placeholder on the registry; that placeholder is not a real release.
 
 ## License
 

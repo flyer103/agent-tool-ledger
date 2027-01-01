@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `prepublishOnly` runs `npm run typecheck && npm run build` before `npm publish`, so a fresh checkout cannot ship a package without `dist/`.
+- `prepare` runs `npm run build` on `npm ci` / `npm install` in the repo, so `dist/cli.js` exists before `npm publish` reads the `bin` field. `prepublishOnly` typechecks and fails if `dist/cli.js` is missing or stale, instead of building after npm has already normalized the manifest.
+- The `bin` path is `dist/cli.js`, matching npm's normalized form, so publish does not rewrite `./dist/cli.js`.
 - README documents the tag release flow, manual `npm publish --access public` with web 2FA, and the `0.0.0-stage` placeholder created by npm staged publishing for a brand-new package.
 
 ### Fixed
