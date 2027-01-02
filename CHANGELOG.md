@@ -5,11 +5,11 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.5.0] - 2027-01-02
 
 ### Added
 
-- `report` prints a `Trends` section. With `--since`, it compares that window to the previous equal-length window: per-tool calls and result bytes (same top-level identity as Context Load, at most five rows, then `+N more`), result-byte regressions for tools that already ran in the previous window (at least 2× and at least 100 KiB more), new tools (listed only under `new`), and harnesses that wrote in the previous window and then stopped. Harness attribution prefers the record `host` field, then infers `dsh` from other records in the same session, then falls back to `server: dsh` or `source`. Human output uses names such as `Claude Code`, `Codex`, and `dsh`, and compact byte sizes; `--json` keeps raw bytes and machine keys. Deny, warn, and secret counts are one line. With no `--since`, the snapshot stays all time and Trends compares the last 24h with the 24h before. If the ledger has no records before the current window, Trends prints one line and skips deltas. If older records exist but the previous window is empty, Trends says `no records in previous <window> (<start> – <end>); earlier history exists from <historyStarts>` and prints the current-window tool table with no deltas, `new` list, or stopped-harness warnings. If history starts inside the previous window, Trends notes that the baseline is partial and still compares. `--json` includes the same `trends` object: `comparison` is `none`, `partial`, or `full`, and `reason` is `null` when the comparison is `full`.
+- `report` prints a `Trends` section. With `--since`, it compares that window to the previous equal-length window: per-tool calls and result bytes (same top-level identity as Context Load, at most five rows, then `+N more`), result-byte regressions for tools that already ran in the previous window (at least 2× and at least 100 KiB more), new tools (listed only under `new`), and harnesses that wrote in the previous window and then stopped. Harness attribution prefers the record `host` field, then infers `dsh` from other records in the same session, then falls back to `server: dsh` or `source`. Human output uses names such as `Claude Code`, `Codex`, and `dsh`, and compact byte sizes; `--json` keeps raw bytes and machine keys. Deny, warn, and secret counts are one line. With no `--since`, the snapshot stays all time and Trends compares the last 24h with the 24h before. If the ledger has no records before the current window, Trends prints one line and skips deltas. If older records exist but the previous window is empty, Trends says `no records in previous <window> (<start> – <end>); earlier history exists from <historyStarts>` and prints the current-window tool table with no deltas, `new` list, or stopped-harness warnings. If history starts inside the previous window, Trends notes that the baseline is partial and still compares. `--json` includes the same `trends` object: `comparison` is `none` when the previous window has no records (even if older history exists), `partial` only when the previous window has some records but history starts inside it, or `full` otherwise, and `reason` is `null` when the comparison is `full`.
 - Hook records store a `host` field (`claude-code`, `codex`, `dsh`, or another `--host` label). `doctor` last-write checks use the same attribution as Trends, so a dsh MCP call is not reported as Claude Code.
 
 ### Changed
@@ -127,6 +127,7 @@ First npm release. 0.1.0 was tagged on GitHub but never published to npm.
 - `report` (human and `--json`), `init`, `--help`, and `--version`.
 - MIT license. Zero runtime dependencies.
 
+[0.5.0]: https://github.com/flyer103/agent-tool-ledger/releases/tag/v0.5.0
 [0.4.0]: https://github.com/flyer103/agent-tool-ledger/releases/tag/v0.4.0
 [0.3.0]: https://github.com/flyer103/agent-tool-ledger/releases/tag/v0.3.0
 [0.2.2]: https://github.com/flyer103/agent-tool-ledger/releases/tag/v0.2.2

@@ -40,7 +40,7 @@ test("cli help and version", async () => {
 
   const version = await run(["--version"]);
   assert.equal(version.code, 0);
-  assert.equal(version.stdout.trim(), "0.4.0");
+  assert.equal(version.stdout.trim(), "0.5.0");
 
   const shebang = await readFile(cli, "utf8");
   assert.equal(shebang.startsWith("#!/usr/bin/env node"), true);

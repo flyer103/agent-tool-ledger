@@ -74,9 +74,8 @@ export interface TrendWindow {
 /**
  * How complete the previous-window baseline is.
  *
- * - `none`: the ledger has no records before the current window.
- * - `partial`: older records exist, but the previous window is empty, or
- *   history starts inside the previous window.
+ * - `none`: the previous window has no records, even if older history exists.
+ * - `partial`: the previous window has some records, but history starts inside it.
  * - `full`: the previous window has records and history covers its start.
  */
 export type TrendComparison = "none" | "partial" | "full";
@@ -357,7 +356,7 @@ function emptyTrends(window: TrendWindow, reason: string, historyStarts: string 
 
 /** True when older history exists but the previous window itself has no records. */
 export function isPreviousWindowGap(trends: Trends): boolean {
-  return trends.comparison === "partial" && (trends.reason?.startsWith("no records in previous ") ?? false);
+  return trends.comparison === "none" && (trends.reason?.startsWith("no records in previous ") ?? false);
 }
 
 /**
@@ -406,7 +405,7 @@ export function buildTrends(records: LedgerRecord[], filter: TrendsFilter = {}):
     const historyLabel = historyStarts ?? window.previousStart;
     return {
       window,
-      comparison: "partial",
+      comparison: "none",
       reason: `no records in previous ${window.label} (${window.previousStart} – ${window.previousEnd}); earlier history exists from ${historyLabel}`,
       historyStarts,
       tools: toolsCapped.rows,
