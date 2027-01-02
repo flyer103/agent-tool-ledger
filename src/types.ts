@@ -32,6 +32,8 @@ export interface SessionStartRecord {
   redactSecrets: boolean;
   policy?: string;
   source?: string;
+  /** Client that produced the hook event (`claude-code`, `codex`, `dsh`, …). */
+  host?: string;
 }
 
 export interface ToolsCatalogRecord {
@@ -45,6 +47,7 @@ export interface ToolsCatalogRecord {
   totalEstTokens: number;
   totalBytes: number;
   source?: string;
+  host?: string;
 }
 
 export interface ToolCallRecord {
@@ -62,6 +65,7 @@ export interface ToolCallRecord {
   isError: boolean;
   secretFindings: SecretFinding[];
   source?: string;
+  host?: string;
   /** Host tool-call id (`tool_use_id`) when the hook payload includes one. */
   toolUseId?: string;
   /**
@@ -80,6 +84,7 @@ export interface SessionEndRecord {
   exitCode: number | null;
   signal?: string;
   source?: string;
+  host?: string;
 }
 
 /** Written when a hook could not load or validate the policy. Message only; no secrets. */
@@ -91,6 +96,7 @@ export interface PolicyErrorRecord {
   server: string;
   message: string;
   source?: string;
+  host?: string;
 }
 
 export type LedgerRecord =

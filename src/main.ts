@@ -48,6 +48,8 @@ Report:
   --since <duration>   Window such as 30m, 24h, 7d, 1w
   --server <name>      Only this server
   --json               Machine-readable JSON
+                       Trends compares this window with the previous equal-length window.
+                       With no --since, Trends compares the last 24h with the 24h before.
 
 Hook:
   --dialect <name>     claude-code or codex (default: detect from the stdin payload)

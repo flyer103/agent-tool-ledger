@@ -1,6 +1,15 @@
 import { BLOAT_TOKEN_THRESHOLD } from "./catalog.js";
 import { parseSince } from "./duration.js";
-import { filterRecords } from "./ledger.js";
+import { filterRecords, harnessDisplayName } from "./ledger.js";
+import {
+  formatBytes,
+  formatSignedBytes,
+  formatSignedDelta,
+  isPreviousWindowGap,
+  type TrendCountDelta,
+  type Trends,
+  buildTrends,
+} from "./trends.js";
 import type {
   Decision,
   DuplicateGroup,
@@ -11,6 +20,14 @@ import type {
   ToolsCatalogRecord,
 } from "./types.js";
 import { VERSION } from "./version.js";
+import {
+  callKey,
+  collapseCallsByToolUseId,
+  isToolCall,
+  parentKey,
+  rootCallId,
+  splitCountedCalls,
+} from "./window-calls.js";
 
 export interface ReportFilter {
   since?: string;
@@ -159,6 +176,7 @@ export interface Report {
   context: ContextServer[];
   policyErrors: string[];
   suggestions: Suggestion[];
+  trends: Trends;
 }
 
 /** Nearest-rank percentile. `p` is 0-100. */
@@ -168,101 +186,6 @@ export function percentile(values: number[], p: number): number | null {
   const index = Math.ceil((p / 100) * sorted.length) - 1;
   const clamped = Math.max(0, Math.min(sorted.length - 1, index));
   return sorted[clamped] ?? null;
-}
-
-function isToolCall(record: LedgerRecord): record is ToolCallRecord {
-  return record.type === "tool_call";
-}
-
-const NESTED_MARK = ":ptc:";
-
-function decisionRank(decision: Decision): number {
-  if (decision === "deny") return 3;
-  if (decision === "ask") return 2;
-  if (decision === "warn") return 1;
-  return 0;
-}
-
-function moreRestrictive(left: Decision, right: Decision): Decision {
-  return decisionRank(right) > decisionRank(left) ? right : left;
-}
-
-function isNestedCall(call: ToolCallRecord): boolean {
-  return call.toolUseId !== undefined && call.toolUseId.includes(NESTED_MARK);
-}
-
-/** Root id is the `toolUseId` prefix before `:ptc:`. Records without an id stay unique. */
-function rootCallId(call: ToolCallRecord, fallback: string): string {
-  if (call.toolUseId === undefined || call.toolUseId.length === 0) return fallback;
-  const mark = call.toolUseId.indexOf(NESTED_MARK);
-  return mark === -1 ? call.toolUseId : call.toolUseId.slice(0, mark);
-}
-
-function findingKey(finding: SecretFinding): string {
-  const redacted = finding.redacted === true ? "1" : "0";
-  return `${finding.direction}\0${finding.ruleId}\0${finding.preview}\0${redacted}`;
-}
-
-function mergeFindings(left: SecretFinding[], right: SecretFinding[]): SecretFinding[] {
-  const merged = new Map<string, SecretFinding>();
-  for (const finding of [...left, ...right]) {
-    const key = findingKey(finding);
-    if (!merged.has(key)) merged.set(key, { ...finding });
-  }
-  return [...merged.values()];
-}
-
-/**
- * PreToolUse and PostToolUse share a `toolUseId`. Keep the later completion
- * (duration, result bytes, result findings) and preserve warn/deny/secret
- * data that only the earlier record carried. Records without a toolUseId
- * stay separate. Keys are scoped by session.
- */
-function mergeCallRecords(earlier: ToolCallRecord, later: ToolCallRecord): ToolCallRecord {
-  const merged: ToolCallRecord = {
-    ...later,
-    decision: moreRestrictive(earlier.decision, later.decision),
-    secretFindings: mergeFindings(earlier.secretFindings, later.secretFindings),
-    isError: later.isError || earlier.decision === "deny" || earlier.isError,
-  };
-  if (later.matchedRule === undefined && earlier.matchedRule !== undefined) {
-    merged.matchedRule = earlier.matchedRule;
-  }
-  if (later.argPreview === undefined && earlier.argPreview !== undefined) {
-    merged.argPreview = earlier.argPreview;
-  }
-  return merged;
-}
-
-function collapseCallsByToolUseId(calls: ToolCallRecord[]): ToolCallRecord[] {
-  const indexByKey = new Map<string, number>();
-  const collapsed: ToolCallRecord[] = [];
-  for (const call of calls) {
-    if (call.toolUseId !== undefined && call.toolUseId.length > 0) {
-      const key = `${call.sessionId}\0${call.toolUseId}`;
-      const existing = indexByKey.get(key);
-      if (existing !== undefined) {
-        const previous = collapsed[existing];
-        if (previous !== undefined) collapsed[existing] = mergeCallRecords(previous, call);
-        continue;
-      }
-      indexByKey.set(key, collapsed.length);
-    }
-    collapsed.push(call);
-  }
-  return collapsed;
-}
-
-function parentKey(call: ToolCallRecord): string | undefined {
-  if (!isNestedCall(call) || call.toolUseId === undefined) return undefined;
-  const rootId = rootCallId(call, "");
-  if (rootId.length === 0) return undefined;
-  return `${call.sessionId}\0${rootId}`;
-}
-
-function callKey(call: ToolCallRecord): string | undefined {
-  if (call.toolUseId === undefined || call.toolUseId.length === 0) return undefined;
-  return `${call.sessionId}\0${call.toolUseId}`;
 }
 
 function isCatalog(record: LedgerRecord): record is ToolsCatalogRecord {
@@ -552,27 +475,7 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
   }
 
   const calls = collapseCallsByToolUseId(filtered.filter(isToolCall));
-  const presentIds = new Set<string>();
-  for (const call of calls) {
-    const key = callKey(call);
-    if (key !== undefined) presentIds.add(key);
-  }
-  const nestedCalls: ToolCallRecord[] = [];
-  const countedCalls: ToolCallRecord[] = [];
-  for (const call of calls) {
-    if (!isNestedCall(call)) {
-      countedCalls.push(call);
-      continue;
-    }
-    const parent = parentKey(call);
-    if (parent !== undefined && presentIds.has(parent)) {
-      nestedCalls.push(call);
-      continue;
-    }
-    // Parent is missing: count the nested record as a top-level call so its
-    // warn/deny/error is not dropped from the summary.
-    countedCalls.push(call);
-  }
+  const { countedCalls, nestedCalls } = splitCountedCalls(calls);
 
   const summaryCalls = countedCalls;
   const nestedDenied = nestedCalls.filter((call) => call.decision === "deny").length;
@@ -830,6 +733,11 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
       loadCalls,
       contextLoad,
     }),
+    trends: buildTrends(records, {
+      now,
+      ...(filter.since !== undefined ? { since: filter.since } : {}),
+      ...(filter.server !== undefined ? { server: filter.server } : {}),
+    }),
   };
 }
 
@@ -842,6 +750,107 @@ function pad(value: string | number, width: number, align: "left" | "right" = "r
 
 function ms(value: number | null): string {
   return value === null ? "n/a" : `${value}ms`;
+}
+
+function formatCountDelta(delta: TrendCountDelta): string {
+  return `${delta.now} vs ${delta.before} (${formatSignedDelta(delta.delta)})`;
+}
+
+function formatMore(count: number): string | undefined {
+  return count > 0 ? `  +${count} more` : undefined;
+}
+
+function formatTrends(trends: Trends): string[] {
+  const lines: string[] = ["Trends"];
+  if (trends.comparison === "none") {
+    const before = formatLocalTimestamp(trends.window.currentStart);
+    lines.push(
+      `  no data before ${before} yet; comparison starts once the ledger has a previous ${trends.window.label} of history`,
+    );
+    return lines;
+  }
+
+  const scope = trends.window.allTimeFallback
+    ? `last ${trends.window.label} vs previous ${trends.window.label} (report window is all time)`
+    : `last ${trends.window.label} vs previous ${trends.window.label}`;
+  lines.push(`  ${scope}`);
+
+  if (isPreviousWindowGap(trends)) {
+    const start = formatLocalTimestamp(trends.window.previousStart);
+    const end = formatLocalTimestamp(trends.window.previousEnd);
+    const history =
+      trends.historyStarts !== null ? formatLocalTimestamp(trends.historyStarts) : start;
+    lines.push(
+      `  no records in previous ${trends.window.label} (${start} – ${end}); earlier history exists from ${history}`,
+    );
+    if (trends.tools.length === 0) {
+      lines.push("  tools  none");
+    } else {
+      lines.push(`  ${pad("tool", 28, "left")} ${pad("calls", 5)} ${pad("bytes", 10)}`);
+      for (const row of trends.tools) {
+        const name = `${row.server}/${row.tool}`;
+        const label = name.length > 28 ? `${name.slice(0, 25)}...` : name;
+        lines.push(
+          `  ${pad(label, 28, "left")} ${pad(row.callsNow, 5)} ${pad(formatBytes(row.resultBytesNow), 10)}`,
+        );
+      }
+      const toolsMore = formatMore(trends.toolsMore);
+      if (toolsMore !== undefined) lines.push(toolsMore);
+    }
+    return lines;
+  }
+
+  if (trends.comparison === "partial" && trends.historyStarts !== null) {
+    lines.push(`  baseline partial: history starts ${formatLocalTimestamp(trends.historyStarts)}`);
+  }
+
+  for (const stopped of trends.stoppedSources) {
+    lines.push(
+      `  ⚠ ${harnessDisplayName(stopped.source)} stopped writing: last write ${formatLocalTimestamp(stopped.lastWrite)}, ${stopped.currentRecords} records in this window`,
+    );
+  }
+  const stoppedMore = formatMore(trends.stoppedSourcesMore);
+  if (stoppedMore !== undefined) lines.push(stoppedMore);
+
+  for (const row of trends.regressions) {
+    const name = `${row.server}/${row.tool}`;
+    const ratio = row.ratio === null ? "new" : `${row.ratio.toFixed(1)}×`;
+    lines.push(
+      `  regression ${name}  ${formatBytes(row.resultBytesNow)} vs ${formatBytes(row.resultBytesBefore)} (${ratio}, ${formatSignedBytes(row.resultBytesDelta)})`,
+    );
+  }
+  const regressionsMore = formatMore(trends.regressionsMore);
+  if (regressionsMore !== undefined) lines.push(regressionsMore);
+
+  if (trends.tools.length === 0) {
+    lines.push("  tools  none");
+  } else {
+    lines.push(`  ${pad("tool", 28, "left")} ${pad("calls", 16)} ${pad("bytes", 36)}`);
+    for (const row of trends.tools) {
+      const name = `${row.server}/${row.tool}`;
+      const label = name.length > 28 ? `${name.slice(0, 25)}...` : name;
+      const calls = `${row.callsNow} vs ${row.callsBefore} (${formatSignedDelta(row.callsDelta)})`;
+      const bytes = `${formatBytes(row.resultBytesNow)} vs ${formatBytes(row.resultBytesBefore)} (${formatSignedBytes(row.resultBytesDelta)})`;
+      lines.push(`  ${pad(label, 28, "left")} ${pad(calls, 16)} ${pad(bytes, 36)}`);
+    }
+    const toolsMore = formatMore(trends.toolsMore);
+    if (toolsMore !== undefined) lines.push(toolsMore);
+  }
+
+  if (trends.newTools.length > 0) {
+    for (const row of trends.newTools) {
+      lines.push(
+        `  new ${row.server}/${row.tool}  ${row.calls} ${plural(row.calls, "call")}  ${formatBytes(row.resultBytes)}`,
+      );
+    }
+    const newMore = formatMore(trends.newToolsMore);
+    if (newMore !== undefined) lines.push(newMore);
+  }
+
+  lines.push(
+    `  denied ${formatCountDelta(trends.denied)}   warned ${formatCountDelta(trends.warned)}   secrets ${formatCountDelta(trends.secrets)}`,
+  );
+  return lines;
 }
 
 export function formatReport(report: Report, ledgerPath: string): string {
@@ -903,6 +912,9 @@ export function formatReport(report: Report, ledgerPath: string): string {
       lines.push(`  ${pad(row.source, 28, "left")} ${pad(row.count, 5)}`);
     }
   }
+
+  lines.push("");
+  lines.push(...formatTrends(report.trends));
 
   lines.push("");
   lines.push("Secret Leak Findings");

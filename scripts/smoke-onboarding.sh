@@ -96,6 +96,7 @@ printf '%s\n' "$REPORT" | grep -q 'codex/Bash' || fail "report missing Codex Bas
 printf '%s\n' "$REPORT" | grep -q 'hook:claude-code' || fail "report missing hook:claude-code source"
 printf '%s\n' "$REPORT" | grep -q 'hook:codex' || fail "report missing hook:codex source"
 printf '%s\n' "$REPORT" | grep -q 'Suggestions' || fail "report missing Suggestions section"
+printf '%s\n' "$REPORT" | grep -q 'Trends' || fail "report missing Trends section"
 
 LEDGER="$HOME/.agent-tool-ledger/ledger.jsonl"
 need_file "$LEDGER"

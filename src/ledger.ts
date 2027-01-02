@@ -103,14 +103,68 @@ export async function readLedger(path: string): Promise<LedgerReadResult> {
 
 export function filterRecords(
   records: LedgerRecord[],
-  opts: { sinceMs?: number; server?: string },
+  opts: { sinceMs?: number; untilMs?: number; server?: string },
 ): LedgerRecord[] {
   return records.filter((record) => {
     if (opts.server !== undefined && record.server !== opts.server) return false;
-    if (opts.sinceMs !== undefined) {
+    if (opts.sinceMs !== undefined || opts.untilMs !== undefined) {
       const ts = Date.parse(record.ts);
-      if (!Number.isFinite(ts) || ts < opts.sinceMs) return false;
+      if (!Number.isFinite(ts)) return false;
+      if (opts.sinceMs !== undefined && ts < opts.sinceMs) return false;
+      if (opts.untilMs !== undefined && ts >= opts.untilMs) return false;
     }
     return true;
   });
+}
+
+export interface HarnessRecord {
+  source?: string;
+  server: string;
+  sessionId?: string;
+  host?: string;
+}
+
+/**
+ * Infer a host per `sessionId`. An explicit `host` wins. Otherwise a session
+ * that wrote any `server: "dsh"` record is dsh, including later MCP calls
+ * whose `server` is the MCP name.
+ */
+export function inferSessionHosts(records: HarnessRecord[]): Map<string, string> {
+  const hosts = new Map<string, string>();
+  for (const record of records) {
+    if (record.sessionId === undefined || record.sessionId.length === 0) continue;
+    if (typeof record.host === "string" && record.host.length > 0) {
+      hosts.set(record.sessionId, record.host);
+    }
+  }
+  for (const record of records) {
+    if (record.sessionId === undefined || record.sessionId.length === 0) continue;
+    if (hosts.has(record.sessionId)) continue;
+    if (record.server === "dsh") hosts.set(record.sessionId, "dsh");
+  }
+  return hosts;
+}
+
+/**
+ * Harness key for last-write and Trends stopped-source checks.
+ * Prefer `host`, then the session inference, then `server: "dsh"`, then `source`.
+ */
+export function ledgerWriteKey(record: HarnessRecord, sessionHosts?: Map<string, string>): string {
+  if (typeof record.host === "string" && record.host.length > 0) return record.host;
+  if (record.sessionId !== undefined && sessionHosts !== undefined) {
+    const inferred = sessionHosts.get(record.sessionId);
+    if (inferred !== undefined) return inferred;
+  }
+  if (record.server === "dsh") return "dsh";
+  if (record.source === "hook:claude-code") return "claude-code";
+  if (record.source === "hook:codex") return "codex";
+  return record.source ?? "unknown";
+}
+
+/** Human label for a harness key. Never returns `hook:claude-code`. */
+export function harnessDisplayName(key: string): string {
+  if (key === "claude-code" || key === "hook:claude-code") return "Claude Code";
+  if (key === "codex" || key === "hook:codex") return "Codex";
+  if (key === "dsh") return "dsh";
+  return key;
 }

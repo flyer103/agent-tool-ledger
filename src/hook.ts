@@ -201,6 +201,7 @@ function toolCallRecord(input: {
   isError: boolean;
   secretFindings: SecretFinding[];
   source: string;
+  host: string;
   toolUseId?: string;
   argPreview?: string;
 }): ToolCallRecord {
@@ -218,6 +219,7 @@ function toolCallRecord(input: {
     isError: input.isError,
     secretFindings: input.secretFindings,
     source: input.source,
+    host: input.host,
   };
   if (input.matchedRule !== undefined) record.matchedRule = input.matchedRule;
   if (input.toolUseId !== undefined) record.toolUseId = input.toolUseId;
@@ -252,6 +254,7 @@ function policyErrorRecord(input: {
   server: string;
   message: string;
   source: string;
+  host: string;
 }): PolicyErrorRecord {
   return {
     v: 1,
@@ -261,6 +264,7 @@ function policyErrorRecord(input: {
     server: input.server,
     message: input.message,
     source: input.source,
+    host: input.host,
   };
 }
 
@@ -310,6 +314,7 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
         server: names.server,
         message,
         source,
+        host,
       }),
       log,
     );
@@ -352,6 +357,7 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
         command: "hook",
         redactSecrets: opts.redactSecrets,
         source,
+        host,
       },
       log,
     );
@@ -369,6 +375,7 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
         server: host,
         exitCode: 0,
         source,
+        host,
       },
       log,
     );
@@ -405,6 +412,7 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
           isError: true,
           secretFindings: argFindings,
           source,
+          host,
           toolUseId: event.toolUseId,
           argPreview: previewForCall(opts.policy, "deny", argFindings, event.toolInput),
         }),
@@ -439,6 +447,7 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
           isError: false,
           secretFindings: argFindings,
           source,
+          host,
           toolUseId: event.toolUseId,
           argPreview: previewForCall(opts.policy, "warn", argFindings, event.toolInput),
         }),
@@ -491,6 +500,7 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
           isError: event.isError,
           secretFindings,
           source,
+          host,
           toolUseId: event.toolUseId,
           argPreview: previewForCall(opts.policy, recordedDecision, secretFindings, event.toolInput),
         }),

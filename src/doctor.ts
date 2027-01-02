@@ -4,7 +4,7 @@ import { constants } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, isAbsolute, join } from "node:path";
 
-import { readLedger } from "./ledger.js";
+import { harnessDisplayName, inferSessionHosts, ledgerWriteKey, readLedger } from "./ledger.js";
 import { formatLocalTimestamp } from "./report.js";
 import {
   claudeSettingsPath,
@@ -639,11 +639,7 @@ function dshFixCommand(profile: string, version: string): string {
   return `dsh plugin --profile ${profile} add @deepseek-ai/dsh-hooks-claude-code@${version} @deepseek-ai/dsh-hook-protocol@${version}`;
 }
 
-/** dsh hook records keep source `hook:claude-code`; `--host dsh` sets `server` to `dsh`. */
-export function ledgerWriteKey(record: { source?: string; server: string }): string {
-  if (record.server === "dsh") return "dsh";
-  return record.source ?? "unknown";
-}
+export { ledgerWriteKey };
 
 async function checkLedgerWrites(
   ledgerPath: string,
@@ -683,9 +679,10 @@ async function checkLedgerWrites(
     ];
   }
 
+  const sessionHosts = inferSessionHosts(records);
   const lastBySource = new Map<string, string>();
   for (const record of records) {
-    const source = ledgerWriteKey(record);
+    const source = ledgerWriteKey(record, sessionHosts);
     const previous = lastBySource.get(source);
     if (previous === undefined || record.ts > previous) lastBySource.set(source, record.ts);
   }
@@ -699,12 +696,13 @@ async function checkLedgerWrites(
 
   for (const source of [...sources].sort()) {
     const last = lastBySource.get(source);
+    const label = harnessDisplayName(source);
     if (last === undefined) {
       checks.push(
-        check(`ledger.${source}`, "warn", `no ledger writes for ${source}`, {
+        check(`ledger.${source}`, "warn", `no ledger writes for ${label}`, {
           reason: "stale",
           path: ledgerPath,
-          hint: `run a ${source} tool call, then re-run doctor`,
+          hint: `run a ${label} tool call, then re-run doctor`,
         }),
       );
       continue;
@@ -713,14 +711,14 @@ async function checkLedgerWrites(
     const stamp = formatLocalTimestamp(last);
     if (configuredSources.includes(source) && Number.isFinite(ageMs) && ageMs > STALE_MS) {
       checks.push(
-        check(`ledger.${source}`, "warn", `last write ${stamp} (${source}); older than 24h`, {
+        check(`ledger.${source}`, "warn", `last write ${stamp} (${label}); older than 24h`, {
           reason: "stale",
           path: ledgerPath,
-          hint: `if ${source} should still be recording, re-run doctor after a new tool call`,
+          hint: `if ${label} should still be recording, re-run doctor after a new tool call`,
         }),
       );
     } else {
-      checks.push(check(`ledger.${source}`, "ok", `last write ${stamp} (${source})`, { path: ledgerPath }));
+      checks.push(check(`ledger.${source}`, "ok", `last write ${stamp} (${label})`, { path: ledgerPath }));
     }
   }
   return checks;
@@ -744,8 +742,8 @@ export async function runDoctor(opts: DoctorOptions = {}): Promise<DoctorReport>
   checks.push(...(await checkDshPlugins(home, env, dsh.configured, fallbackCli)));
 
   const configuredSources: string[] = [];
-  if (claude.configured) configuredSources.push("hook:claude-code");
-  if (codex.configured) configuredSources.push("hook:codex");
+  if (claude.configured) configuredSources.push("claude-code");
+  if (codex.configured) configuredSources.push("codex");
   if (dsh.configured) configuredSources.push("dsh");
   checks.push(...(await checkLedgerWrites(ledgerPathOf(opts), configuredSources, now)));
 
