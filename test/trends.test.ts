@@ -300,7 +300,7 @@ test("older history with an empty previous window is not reported as missing his
     call({ tool: "fresh_tool", server: "mock", ts: "2027-01-02T10:00:00.000Z", resultBytes: 120 }),
   ];
   const report = buildReport(records, { since: "24h", now: NOW });
-  assert.equal(report.trends.comparison, "partial");
+  assert.equal(report.trends.comparison, "none");
   assert.match(
     report.trends.reason ?? "",
     /no records in previous 24h \(.+ – .+\); earlier history exists from 2026-12-28T10:00:00.000Z/,

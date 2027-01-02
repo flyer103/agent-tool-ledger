@@ -762,7 +762,7 @@ function formatMore(count: number): string | undefined {
 
 function formatTrends(trends: Trends): string[] {
   const lines: string[] = ["Trends"];
-  if (trends.comparison === "none") {
+  if (trends.comparison === "none" && !isPreviousWindowGap(trends)) {
     const before = formatLocalTimestamp(trends.window.currentStart);
     lines.push(
       `  no data before ${before} yet; comparison starts once the ledger has a previous ${trends.window.label} of history`,
