@@ -461,7 +461,11 @@ export function isPolicyLoadFailure(value: CompiledPolicy | PolicyLoadFailure): 
   return "error" in value;
 }
 
-export function evaluatePolicy(policy: CompiledPolicy, input: CallMatchInput): PolicyDecision {
+export function evaluatePolicy(
+  policy: CompiledPolicy,
+  input: CallMatchInput,
+  classify: typeof classifyOutward = classifyOutward,
+): PolicyDecision {
   const serialized = JSON.stringify(input.arguments ?? {});
   for (const rule of policy.rules) {
     if (rule.server !== undefined && !globMatch(rule.server, input.server)) continue;
@@ -473,7 +477,7 @@ export function evaluatePolicy(policy: CompiledPolicy, input: CallMatchInput): P
       });
       if (!matched) continue;
     }
-    if (rule.outward && classifyOutward(input.tool, input.arguments) === undefined) continue;
+    if (rule.outward && classify(input.tool, input.arguments) === undefined) continue;
     const decision: PolicyDecision = { action: rule.action, matchedRule: rule.id };
     if (rule.reason !== undefined) decision.reason = rule.reason;
     return decision;

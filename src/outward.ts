@@ -107,12 +107,6 @@ function isEnvAssignment(token: string): boolean {
   return /^[A-Za-z_][A-Za-z0-9_]*=/.test(token);
 }
 
-function maybeThrowClassifier(): void {
-  if (process.env.AGENT_TOOL_LEDGER_TEST_THROW_CLASSIFIER === "1") {
-    throw new Error("injected classifier failure");
-  }
-}
-
 function stripGroupChars(value: string): string {
   let text = value.trim();
   while (text.startsWith("(") || text.startsWith("{")) text = text.slice(1).trim();
@@ -301,16 +295,12 @@ function shortFlagsContain(arg: string, letter: string): boolean {
   return isShortFlagCluster(arg) && arg.slice(1).includes(letter);
 }
 
-function dryRunState(args: readonly string[]): "yes" | "no" | "unset" {
-  let state: "yes" | "no" | "unset" = "unset";
-  for (const arg of args) {
-    if (arg === "--dry-run" || arg === "--dry-run=true" || arg === "-n" || shortFlagsContain(arg, "n")) {
-      state = "yes";
-      continue;
-    }
-    if (arg === "--dry-run=false") state = "no";
-  }
-  return state;
+function gitDryRun(args: readonly string[]): boolean {
+  return args.some((arg) => arg === "--dry-run" || arg === "--dry-run=true" || arg === "-n" || shortFlagsContain(arg, "n"));
+}
+
+function npmDryRun(args: readonly string[]): boolean {
+  return args.some((arg) => arg === "--dry-run" || arg === "--dry-run=true");
 }
 
 function stripLeadingKeywords(tokens: string[]): { tokens: string[]; evalScript?: string } {
@@ -440,7 +430,7 @@ function defaultBranchOf(refspecs: string[]): { state: DefaultBranchState; name?
 }
 
 function classifyGitPush(args: string[], taggedEarlier: boolean): OutwardMatch | undefined {
-  if (dryRunState(args) === "yes") return undefined;
+  if (gitDryRun(args)) return undefined;
   let force = false;
   let tags = taggedEarlier || args.includes("--tags") || args.includes("--follow-tags");
   const positionals: string[] = [];
@@ -501,7 +491,7 @@ function firstSubcommand(tokens: string[], start: number, withArg: Set<string>):
 }
 
 function npmPublishMatch(tokens: string[], publishArgs: string[]): OutwardMatch | undefined {
-  if (dryRunState([...tokens, ...publishArgs]) === "yes") return undefined;
+  if (npmDryRun([...tokens, ...publishArgs])) return undefined;
   return { kind: "npm-publish", force: false, defaultBranch: "no", command: tokens.join(" ") };
 }
 
@@ -626,7 +616,6 @@ function allCommandTexts(tool: string, args: unknown): string[] {
  * is not treated as a push.
  */
 export function classifyOutward(tool: string, args: unknown): OutwardMatch | undefined {
-  maybeThrowClassifier();
   for (const text of allCommandTexts(tool, args)) {
     const match = classifyCommandText(text)[0];
     if (match !== undefined) return match;
@@ -635,7 +624,6 @@ export function classifyOutward(tool: string, args: unknown): OutwardMatch | und
 }
 
 export function classifyOutwardAll(tool: string, args: unknown): OutwardMatch[] {
-  maybeThrowClassifier();
   const matches: OutwardMatch[] = [];
   for (const text of allCommandTexts(tool, args)) matches.push(...classifyCommandText(text));
   return matches;
@@ -669,10 +657,6 @@ export function redactCommandPreview(command: string): string {
   return `${collapsed.slice(0, PREVIEW_MAX_CHARS - 3)}...`;
 }
 
-export function classifyLedgerCall(call: ToolCallRecord): OutwardMatch | undefined {
-  return classifyLedgerCalls(call)[0];
-}
-
 export function classifyLedgerCalls(call: ToolCallRecord): OutwardMatch[] {
   if (call.argPreview !== undefined && call.argPreview.length > 0) {
     const args = argsFromPreview(call.argPreview);
@@ -697,21 +681,18 @@ export function classifyLedgerCalls(call: ToolCallRecord): OutwardMatch[] {
   return [];
 }
 
-export function outwardPreview(toolInput: unknown): string {
-  return matchedArgPreview(toolInput);
-}
-
 /** Fields to persist on a `tool_call` when the classifier matches. */
 export function outwardRecordFields(
   tool: string,
   toolInput: unknown,
+  classify: typeof classifyOutward = classifyOutward,
 ):
   | Pick<
       ToolCallRecord,
       "outwardKind" | "outwardForce" | "outwardDefaultBranch" | "outwardDefaultBranchName" | "argPreview"
     >
   | undefined {
-  const match = classifyOutward(tool, toolInput);
+  const match = classify(tool, toolInput);
   if (match === undefined) return undefined;
   const command = commandFromArgs(toolInput);
   const fields: Pick<

@@ -311,12 +311,15 @@ export function buildSuggestions(input: {
   const suggestions: Suggestion[] = [];
 
   for (const message of input.policyErrors) {
+    const classifierFailed = message.startsWith("outward classifier failed");
     suggestions.push({
       kind: "policy_invalid",
       impact: 1100,
       server: null,
       tool: null,
-      text: `Policy is invalid (${message}). Fix the policy file; rules were not enforced.`,
+      text: classifierFailed
+        ? `${message}. Inspect the hook logs and retry the call.`
+        : `Policy is invalid (${message}). Fix the policy file; rules were not enforced.`,
     });
   }
 
@@ -910,7 +913,11 @@ function formatTrends(trends: Trends): string[] {
 export function formatReport(report: Report, ledgerPath: string): string {
   const lines: string[] = [];
   for (const message of report.policyErrors) {
-    lines.push(`⚠ policy invalid: ${message} — rules NOT enforced`);
+    if (message.startsWith("outward classifier failed")) {
+      lines.push(`⚠ ${message}`);
+    } else {
+      lines.push(`⚠ policy invalid: ${message} — rules NOT enforced`);
+    }
   }
   if (report.policyErrors.length > 0) lines.push("");
   lines.push(`agent-tool-ledger ${report.version}`);
@@ -1014,7 +1021,12 @@ export function formatReport(report: Report, ledgerPath: string): string {
   if (report.outwardActions.length > 0) {
     lines.push("");
     lines.push("Outward Actions");
-    lines.push(`  ${report.outwardActions.length} ${plural(report.outwardActions.length, "call")}`);
+    const outwardCalls = new Set(
+      report.outwardActions.map((row) => `${row.sessionId}\0${row.ts}\0${row.preview}`),
+    ).size;
+    lines.push(
+      `  ${report.outwardActions.length} ${plural(report.outwardActions.length, "action")} in ${outwardCalls} ${plural(outwardCalls, "call")}`,
+    );
     for (const row of report.outwardActions) {
       const kind = formatOutwardKind(row);
       lines.push(

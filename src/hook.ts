@@ -1,4 +1,4 @@
-import { outwardRecordFields } from "./outward.js";
+import { classifyOutward, outwardRecordFields, type OutwardMatch } from "./outward.js";
 import { blockedMessage, evaluatePolicy, type CompiledPolicy, type PolicyDecision } from "./policy.js";
 import { inspectValue, matchedArgPreview, redactValue, shouldRecordArgPreview } from "./secrets.js";
 import type { Decision, LedgerWriter, PolicyErrorRecord, SecretFinding, ToolCallRecord } from "./types.js";
@@ -14,6 +14,8 @@ export interface HookRunOptions {
   redactSecrets: boolean;
   log?: (message: string) => void;
   now?: () => number;
+  /** Test seam. Production hook uses `classifyOutward`. */
+  classifyOutward?: (tool: string, args: unknown) => OutwardMatch | undefined;
 }
 
 export interface HookRunResult {
@@ -104,12 +106,17 @@ function preToolDecision(
   names: { server: string; tool: string },
   toolInput: unknown,
   argFindings: SecretFinding[],
+  classify: (tool: string, args: unknown) => OutwardMatch | undefined,
 ): PolicyDecision {
-  let decision = evaluatePolicy(policy, {
-    server: names.server,
-    tool: names.tool,
-    arguments: toolInput,
-  });
+  let decision = evaluatePolicy(
+    policy,
+    {
+      server: names.server,
+      tool: names.tool,
+      arguments: toolInput,
+    },
+    classify,
+  );
   if (argFindings.length > 0 && policy.secretAction !== "allow") {
     decision = moreRestrictive(decision, {
       action: policy.secretAction,
@@ -206,6 +213,8 @@ function toolCallRecord(input: {
   toolUseId?: string;
   argPreview?: string;
   toolInput?: unknown;
+  classify?: (tool: string, args: unknown) => OutwardMatch | undefined;
+  skipOutward?: boolean;
 }): ToolCallRecord {
   const record: ToolCallRecord = {
     v: 1,
@@ -226,8 +235,8 @@ function toolCallRecord(input: {
   if (input.matchedRule !== undefined) record.matchedRule = input.matchedRule;
   if (input.toolUseId !== undefined) record.toolUseId = input.toolUseId;
   if (input.argPreview !== undefined) record.argPreview = input.argPreview;
-  if (input.toolInput !== undefined) {
-    const outward = outwardRecordFields(input.tool, input.toolInput);
+  if (input.toolInput !== undefined && input.skipOutward !== true) {
+    const outward = outwardRecordFields(input.tool, input.toolInput, input.classify ?? classifyOutward);
     if (outward !== undefined) {
       record.outwardKind = outward.outwardKind;
       if (outward.outwardForce === true) record.outwardForce = true;
@@ -264,6 +273,33 @@ function denyOnInvalidPolicy(failClosed: boolean): boolean {
   return !ALLOW_ON_INVALID_POLICY_WHEN_FAIL_OPEN;
 }
 
+function classifierOutcome(
+  decided: PolicyDecision | undefined,
+  dialect: HookDialect,
+  failClosed: boolean,
+): "deny" | "ask" | "warn" | "allow" {
+  if (decided?.action === "deny" || (decided?.action === "ask" && dialect === "codex")) return "deny";
+  if (decided?.action === "ask") return "ask";
+  if (decided?.action === "warn") return "warn";
+  return failClosed ? "deny" : "allow";
+}
+
+function classifierFailureMessage(
+  detail: string,
+  outcome: "deny" | "ask" | "warn" | "allow",
+  decided: PolicyDecision | undefined,
+): string {
+  if (outcome === "deny") {
+    if (decided?.action === "deny" || decided?.action === "ask") {
+      return `outward classifier failed: ${detail}; calls were denied`;
+    }
+    return `outward classifier failed: ${detail}; calls were denied (failClosed)`;
+  }
+  if (outcome === "ask") return `outward classifier failed: ${detail}; calls were asked`;
+  if (outcome === "warn") return `outward classifier failed: ${detail}; calls were warned`;
+  return `outward classifier failed: ${detail}; calls were allowed (failClosed: false)`;
+}
+
 async function classifierFailure(
   err: unknown,
   opts: HookRunOptions,
@@ -272,14 +308,19 @@ async function classifierFailure(
     event: string;
     sessionId: string;
     server: string;
+    tool: string;
+    toolInput: unknown;
+    toolUseId?: string;
     source: string;
     host: string;
     now: number;
     log: (message: string) => void;
+    decided?: PolicyDecision;
   },
 ): Promise<HookRunResult> {
   const detail = err instanceof Error ? err.message : String(err);
-  const message = `outward classifier failed: ${detail}`;
+  const outcome = classifierOutcome(input.decided, input.dialect, opts.policy.failClosed);
+  const message = classifierFailureMessage(detail, outcome, input.decided);
   input.log(message);
   await writeRecord(
     opts.ledger,
@@ -293,14 +334,42 @@ async function classifierFailure(
     }),
     input.log,
   );
-  if (!opts.policy.failClosed) {
+  if (outcome === "deny" || outcome === "ask") {
+    const record = toolCallRecord({
+      now: input.now,
+      sessionId: input.sessionId,
+      server: input.server,
+      tool: input.tool,
+      decision: outcome,
+      matchedRule: input.decided?.matchedRule,
+      durationMs: 0,
+      argBytes: byteLength(input.toolInput),
+      resultBytes: 0,
+      isError: outcome === "deny",
+      secretFindings: [],
+      source: input.source,
+      host: input.host,
+      toolUseId: input.toolUseId,
+      skipOutward: true,
+    });
+    await writeRecord(opts.ledger, record, input.log);
+  }
+  if (outcome === "allow" || outcome === "warn") {
     return { exitCode: 0, stdout: "" };
   }
+  const reason =
+    input.decided !== undefined
+      ? outcome === "ask"
+        ? (input.decided.reason ?? blockedMessage(input.decided))
+        : input.decided.action === "ask"
+          ? askReason(input.decided.reason ?? blockedMessage(input.decided))
+          : blockedMessage(input.decided)
+      : message;
   if (input.event === "PreToolUse") {
-    return { exitCode: 0, stdout: preDenyStdout(input.dialect, message) };
+    return { exitCode: 0, stdout: outcome === "ask" ? preAskStdout(reason) : preDenyStdout(input.dialect, reason) };
   }
   if (input.event === "PostToolUse") {
-    return { exitCode: 0, stdout: postBlockStdout(message) };
+    return { exitCode: 0, stdout: outcome === "deny" ? postBlockStdout(reason) : "" };
   }
   return { exitCode: 2, stdout: "" };
 }
@@ -445,38 +514,25 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
 
   const names = splitToolName(event.toolName, host);
   const argFindings = findingsOf(event.toolInput, "arg");
+  const classify = opts.classifyOutward ?? classifyOutward;
+  let decided: PolicyDecision | undefined;
 
-  if (event.event === "PreToolUse") {
-    let decision: PolicyDecision;
-    try {
-      decision = preToolDecision(opts.policy, names, event.toolInput, argFindings);
-    } catch (err) {
-      return classifierFailure(err, opts, {
-        dialect,
-        event: event.event,
-        sessionId: event.sessionId,
-        server: names.server,
-        source,
-        host,
-        now: now(),
-        log,
-      });
-    }
+  try {
+    decided = preToolDecision(opts.policy, names, event.toolInput, argFindings, classify);
 
-    if (decision.action === "deny" || (decision.action === "ask" && dialect === "codex")) {
-      const reason =
-        decision.action === "ask"
-          ? askReason(decision.reason ?? blockedMessage(decision))
-          : blockedMessage(decision);
-      let denyRecord: ToolCallRecord;
-      try {
-        denyRecord = toolCallRecord({
+    if (event.event === "PreToolUse") {
+      if (decided.action === "deny" || (decided.action === "ask" && dialect === "codex")) {
+        const reason =
+          decided.action === "ask"
+            ? askReason(decided.reason ?? blockedMessage(decided))
+            : blockedMessage(decided);
+        const denyRecord = toolCallRecord({
           now: now(),
           sessionId: event.sessionId,
           server: names.server,
           tool: names.tool,
           decision: "deny",
-          matchedRule: decision.matchedRule,
+          matchedRule: decided.matchedRule,
           durationMs: 0,
           argBytes: byteLength(event.toolInput),
           resultBytes: 0,
@@ -487,38 +543,25 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
           toolUseId: event.toolUseId,
           argPreview: previewForCall(opts.policy, "deny", argFindings, event.toolInput),
           toolInput: event.toolInput,
+          classify,
         });
-      } catch (err) {
-        return classifierFailure(err, opts, {
-          dialect,
-          event: event.event,
-          sessionId: event.sessionId,
-          server: names.server,
-          source,
-          host,
-          now: now(),
-          log,
-        });
+        const wrote = await writeRecord(opts.ledger, denyRecord, log);
+        if (!wrote && failClosed) {
+          return fail("ledger write failed", dialect, "PreToolUse");
+        }
+        log(`deny ${names.tool} dialect=${dialect} ${reason}`);
+        return { exitCode: 0, stdout: preDenyStdout(dialect, reason) };
       }
-      const wrote = await writeRecord(opts.ledger, denyRecord, log);
-      if (!wrote && failClosed) {
-        return fail("ledger write failed", dialect, "PreToolUse");
-      }
-      log(`deny ${names.tool} dialect=${dialect} ${reason}`);
-      return { exitCode: 0, stdout: preDenyStdout(dialect, reason) };
-    }
 
-    if (decision.action === "ask") {
-      const reason = decision.reason ?? blockedMessage(decision);
-      let askRecord: ToolCallRecord;
-      try {
-        askRecord = toolCallRecord({
+      if (decided.action === "ask") {
+        const reason = decided.reason ?? blockedMessage(decided);
+        const askRecord = toolCallRecord({
           now: now(),
           sessionId: event.sessionId,
           server: names.server,
           tool: names.tool,
           decision: "ask",
-          matchedRule: decision.matchedRule,
+          matchedRule: decided.matchedRule,
           durationMs: 0,
           argBytes: byteLength(event.toolInput),
           resultBytes: 0,
@@ -529,37 +572,24 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
           toolUseId: event.toolUseId,
           argPreview: previewForCall(opts.policy, "ask", argFindings, event.toolInput),
           toolInput: event.toolInput,
+          classify,
         });
-      } catch (err) {
-        return classifierFailure(err, opts, {
-          dialect,
-          event: event.event,
-          sessionId: event.sessionId,
-          server: names.server,
-          source,
-          host,
-          now: now(),
-          log,
-        });
+        const wrote = await writeRecord(opts.ledger, askRecord, log);
+        if (!wrote && failClosed) {
+          return fail("ledger write failed", dialect, "PreToolUse");
+        }
+        log(`ask ${names.tool} dialect=${dialect} ${reason}`);
+        return { exitCode: 0, stdout: preAskStdout(reason) };
       }
-      const wrote = await writeRecord(opts.ledger, askRecord, log);
-      if (!wrote && failClosed) {
-        return fail("ledger write failed", dialect, "PreToolUse");
-      }
-      log(`ask ${names.tool} dialect=${dialect} ${reason}`);
-      return { exitCode: 0, stdout: preAskStdout(reason) };
-    }
 
-    if (decision.action === "warn") {
-      let warnRecord: ToolCallRecord;
-      try {
-        warnRecord = toolCallRecord({
+      if (decided.action === "warn") {
+        const warnRecord = toolCallRecord({
           now: now(),
           sessionId: event.sessionId,
           server: names.server,
           tool: names.tool,
           decision: "warn",
-          matchedRule: decision.matchedRule,
+          matchedRule: decided.matchedRule,
           durationMs: 0,
           argBytes: byteLength(event.toolInput),
           resultBytes: 0,
@@ -570,74 +600,47 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
           toolUseId: event.toolUseId,
           argPreview: previewForCall(opts.policy, "warn", argFindings, event.toolInput),
           toolInput: event.toolInput,
+          classify,
         });
-      } catch (err) {
-        return classifierFailure(err, opts, {
-          dialect,
-          event: event.event,
-          sessionId: event.sessionId,
-          server: names.server,
-          source,
-          host,
-          now: now(),
-          log,
-        });
+        const wrote = await writeRecord(opts.ledger, warnRecord, log);
+        if (!wrote && failClosed) {
+          return fail("ledger write failed", dialect, "PreToolUse");
+        }
+        log(`warn ${names.tool} rule=${decided.matchedRule ?? "default"} ${decided.reason ?? ""}`.trim());
       }
-      const wrote = await writeRecord(opts.ledger, warnRecord, log);
-      if (!wrote && failClosed) {
-        return fail("ledger write failed", dialect, "PreToolUse");
+      for (const finding of argFindings) {
+        log(`secret ${finding.ruleId} arg tool=${names.tool} preview=${finding.preview}`);
       }
-      log(`warn ${names.tool} rule=${decision.matchedRule ?? "default"} ${decision.reason ?? ""}`.trim());
+      return { exitCode: 0, stdout: "" };
     }
-    for (const finding of argFindings) {
-      log(`secret ${finding.ruleId} arg tool=${names.tool} preview=${finding.preview}`);
-    }
-    return { exitCode: 0, stdout: "" };
-  }
 
-  const resultFindings = findingsOf(event.toolResponse, "result");
-  const secretFindings = [...argFindings, ...resultFindings];
-  let outboundResponse = event.toolResponse;
-  let redacted = false;
-  if (opts.redactSecrets && resultFindings.length > 0) {
-    const rewritten = redactValue(event.toolResponse);
-    if (rewritten.changed) {
-      outboundResponse = rewritten.value;
-      redacted = true;
-      for (const finding of resultFindings) finding.redacted = true;
+    const resultFindings = findingsOf(event.toolResponse, "result");
+    const secretFindings = [...argFindings, ...resultFindings];
+    let outboundResponse = event.toolResponse;
+    let redacted = false;
+    if (opts.redactSecrets && resultFindings.length > 0) {
+      const rewritten = redactValue(event.toolResponse);
+      if (rewritten.changed) {
+        outboundResponse = rewritten.value;
+        redacted = true;
+        for (const finding of resultFindings) finding.redacted = true;
+      }
     }
-  }
 
-  let preDecision: PolicyDecision;
-  try {
-    preDecision = preToolDecision(opts.policy, names, event.toolInput, argFindings);
-  } catch (err) {
-    return classifierFailure(err, opts, {
-      dialect,
-      event: event.event,
-      sessionId: event.sessionId,
-      server: names.server,
-      source,
-      host,
-      now: now(),
-      log,
-    });
-  }
-  const recordedDecision =
-    preDecision.action === "deny" || preDecision.action === "ask" ? "allow" : preDecision.action;
-  // Without tool_use_id, report cannot collapse the PreToolUse warn line with
-  // this completion, so skip the second write and keep the call counted once.
-  const skipDuplicateWarn = recordedDecision === "warn" && event.toolUseId === undefined;
-  let postRecord: ToolCallRecord | undefined;
-  if (!skipDuplicateWarn) {
-    try {
+    const recordedDecision =
+      decided.action === "deny" || decided.action === "ask" ? "allow" : decided.action;
+    // Without tool_use_id, report cannot collapse the PreToolUse warn line with
+    // this completion, so skip the second write and keep the call counted once.
+    const skipDuplicateWarn = recordedDecision === "warn" && event.toolUseId === undefined;
+    let postRecord: ToolCallRecord | undefined;
+    if (!skipDuplicateWarn) {
       postRecord = toolCallRecord({
         now: now(),
         sessionId: event.sessionId,
         server: names.server,
         tool: names.tool,
         decision: recordedDecision,
-        matchedRule: preDecision.matchedRule,
+        matchedRule: decided.matchedRule,
         durationMs: event.durationMs,
         argBytes: byteLength(event.toolInput),
         resultBytes: byteLength(outboundResponse),
@@ -648,48 +651,53 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
         toolUseId: event.toolUseId,
         argPreview: previewForCall(opts.policy, recordedDecision, secretFindings, event.toolInput),
         toolInput: event.toolInput,
-      });
-    } catch (err) {
-      return classifierFailure(err, opts, {
-        dialect,
-        event: event.event,
-        sessionId: event.sessionId,
-        server: names.server,
-        source,
-        host,
-        now: now(),
-        log,
+        classify,
       });
     }
-  }
-  const wrote = skipDuplicateWarn || postRecord === undefined ? true : await writeRecord(opts.ledger, postRecord, log);
-  if (!wrote && failClosed) {
-    return fail("ledger write failed", dialect, "PostToolUse");
-  }
+    const wrote = skipDuplicateWarn || postRecord === undefined ? true : await writeRecord(opts.ledger, postRecord, log);
+    if (!wrote && failClosed) {
+      return fail("ledger write failed", dialect, "PostToolUse");
+    }
 
-  for (const finding of secretFindings) {
-    const flag = finding.redacted ? " redacted" : "";
-    log(`secret ${finding.ruleId} ${finding.direction} tool=${names.tool} preview=${finding.preview}${flag}`);
-  }
+    for (const finding of secretFindings) {
+      const flag = finding.redacted ? " redacted" : "";
+      log(`secret ${finding.ruleId} ${finding.direction} tool=${names.tool} preview=${finding.preview}${flag}`);
+    }
 
-  const extra: Record<string, unknown> = {};
-  if (redacted) {
-    extra.hookSpecificOutput = {
-      hookEventName: "PostToolUse",
-      updatedToolOutput: outboundResponse,
-    };
-  }
+    const extra: Record<string, unknown> = {};
+    if (redacted) {
+      extra.hookSpecificOutput = {
+        hookEventName: "PostToolUse",
+        updatedToolOutput: outboundResponse,
+      };
+    }
 
-  if (resultFindings.length > 0 && (opts.policy.secretAction === "deny" || opts.policy.secretAction === "ask")) {
-    const reason =
-      opts.policy.secretAction === "ask" && dialect === "codex"
-        ? askReason(secretBlockReason(resultFindings, "output"))
-        : secretBlockReason(resultFindings, "output");
-    return { exitCode: 0, stdout: postBlockStdout(reason, Object.keys(extra).length > 0 ? extra : undefined) };
-  }
+    if (resultFindings.length > 0 && (opts.policy.secretAction === "deny" || opts.policy.secretAction === "ask")) {
+      const reason =
+        opts.policy.secretAction === "ask" && dialect === "codex"
+          ? askReason(secretBlockReason(resultFindings, "output"))
+          : secretBlockReason(resultFindings, "output");
+      return { exitCode: 0, stdout: postBlockStdout(reason, Object.keys(extra).length > 0 ? extra : undefined) };
+    }
 
-  if (redacted) {
-    return { exitCode: 0, stdout: `${JSON.stringify(extra)}\n` };
+    if (redacted) {
+      return { exitCode: 0, stdout: `${JSON.stringify(extra)}\n` };
+    }
+    return { exitCode: 0, stdout: "" };
+  } catch (err) {
+    return classifierFailure(err, opts, {
+      dialect,
+      event: event.event,
+      sessionId: event.sessionId,
+      server: names.server,
+      tool: names.tool,
+      toolInput: event.toolInput,
+      toolUseId: event.toolUseId,
+      source,
+      host,
+      now: now(),
+      log,
+      decided,
+    });
   }
-  return { exitCode: 0, stdout: "" };
 }

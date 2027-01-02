@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { handleHookEvent } from "../src/hook.js";
+import { MemoryLedger } from "../src/ledger.js";
 import { classifyCommandText, classifyOutward } from "../src/outward.js";
 import { evaluatePolicy, parsePolicy } from "../src/policy.js";
 import { buildReport, formatReport } from "../src/report.js";
@@ -55,11 +57,26 @@ function run(
   });
 }
 
-function runThrowing(
-  args: string[],
-  stdin?: string,
-): Promise<{ code: number | null; stdout: string; stderr: string }> {
-  return run(args, stdin, { ...process.env, AGENT_TOOL_LEDGER_TEST_THROW_CLASSIFIER: "1" });
+function throwingClassifier(): never {
+  throw new Error("injected classifier failure");
+}
+
+async function hookWithThrowingClassifier(
+  policyInput: unknown,
+  payload: unknown,
+  dialect?: "claude-code" | "codex",
+): Promise<{ result: { exitCode: number; stdout: string }; ledger: MemoryLedger; logs: string[] }> {
+  const ledger = new MemoryLedger();
+  const logs: string[] = [];
+  const result = await handleHookEvent(JSON.stringify(payload), {
+    ...(dialect !== undefined ? { dialect } : {}),
+    policy: parsePolicy(policyInput, "test"),
+    ledger,
+    redactSecrets: false,
+    log: (message) => logs.push(message),
+    classifyOutward: throwingClassifier,
+  });
+  return { result, ledger, logs };
 }
 
 const EXAMPLE_POLICY = {
@@ -95,6 +112,9 @@ test("classifier finds each outward kind and ignores quoted echo", () => {
   assert.equal(classifyOutward("Bash", { command: "pnpm publish --dry-run" }), undefined);
   assert.equal(classifyOutward("Bash", { command: "yarn publish --dry-run=true" }), undefined);
   assert.equal(classifyOutward("Bash", { command: "npm publish --dry-run=false" })?.kind, "npm-publish");
+  assert.equal(classifyOutward("Bash", { command: "npm publish -n" })?.kind, "npm-publish");
+  assert.equal(classifyOutward("Bash", { command: "pnpm publish -n" })?.kind, "npm-publish");
+  assert.equal(classifyOutward("Bash", { command: "yarn publish -n" })?.kind, "npm-publish");
   assert.equal(classifyOutward("Bash", { command: "(git push --force origin main)" })?.force, true);
   assert.equal(classifyOutward("Bash", { command: "(cd x && git push origin main)" })?.defaultBranch, "yes");
   assert.equal(classifyOutward("Bash", { command: "if true; then git push origin main; fi" })?.kind, "git-push");
@@ -266,7 +286,7 @@ test("report lists Outward Actions for each kind and omits the section when none
 
   const text = formatReport(report, "/tmp/ledger.jsonl");
   assert.match(text, /Outward Actions/);
-  assert.match(text, /13 calls/);
+  assert.match(text, /13 actions in 12 calls/);
   assert.match(text, /git-push \(force, main\)/);
   assert.match(text, /git-push \(master\)/);
   assert.match(text, /git-push \(default branch\?\)/);
@@ -366,12 +386,7 @@ test("example fail-closed policy asks on Claude Code and dsh hook paths", { time
   assert.equal(echo.stdout, "");
 });
 
-test("throwing classifier fail-closes or allows with a policy_error", { timeout: 20_000 }, async () => {
-  const dir = await mkdtemp(join(tmpdir(), "atl-outward-throw-"));
-  const closedPolicy = join(dir, "closed.json");
-  const openPolicy = join(dir, "open.json");
-  await writeFile(closedPolicy, `${JSON.stringify({ ...EXAMPLE_POLICY, failClosed: true }, null, 2)}\n`, "utf8");
-  await writeFile(openPolicy, `${JSON.stringify({ ...EXAMPLE_POLICY, failClosed: false }, null, 2)}\n`, "utf8");
+test("throwing classifier fail-closes or allows with a policy_error", async () => {
   const payload = {
     session_id: "cc-throw",
     transcript_path: "/tmp/transcript.jsonl",
@@ -382,60 +397,77 @@ test("throwing classifier fail-closes or allows with a policy_error", { timeout:
     tool_use_id: "toolu_throw",
   };
 
-  const closedLedger = join(dir, "closed.jsonl");
-  await writeFile(closedLedger, "", "utf8");
-  const closed = await runThrowing(
-    ["hook", "--dialect", "claude-code", "--policy", closedPolicy, "--ledger", closedLedger],
-    `${JSON.stringify(payload)}\n`,
-  );
-  assert.equal(closed.code, 0, closed.stderr);
-  assert.match(closed.stderr, /outward classifier failed/);
-  const closedOut = JSON.parse(closed.stdout) as { hookSpecificOutput: { permissionDecision: string } };
+  const closed = await hookWithThrowingClassifier({ ...EXAMPLE_POLICY, failClosed: true }, payload, "claude-code");
+  assert.equal(closed.result.exitCode, 0);
+  assert.match(closed.logs.join("\n"), /outward classifier failed/);
+  const closedOut = JSON.parse(closed.result.stdout) as { hookSpecificOutput: { permissionDecision: string } };
   assert.equal(closedOut.hookSpecificOutput.permissionDecision, "deny");
-  const closedText = await readFile(closedLedger, "utf8");
-  assert.match(closedText, /"type":"policy_error"/);
-  assert.match(closedText, /outward classifier failed/);
-  const closedReport = await run(["report", "--ledger", closedLedger]);
-  assert.match(closedReport.stdout, /policy invalid: outward classifier failed/);
+  assert.equal(closed.ledger.records.some((record) => record.type === "policy_error"), true);
+  const closedReport = formatReport(buildReport(closed.ledger.records), "/tmp/ledger.jsonl");
+  assert.match(closedReport, /outward classifier failed: injected classifier failure; calls were denied \(failClosed\)/);
+  assert.equal(closedReport.includes("policy invalid"), false);
+  assert.equal(closedReport.includes("Fix the policy file"), false);
 
-  const openLedger = join(dir, "open.jsonl");
-  await writeFile(openLedger, "", "utf8");
-  const opened = await runThrowing(
-    ["hook", "--dialect", "claude-code", "--policy", openPolicy, "--ledger", openLedger],
-    `${JSON.stringify(payload)}\n`,
-  );
-  assert.equal(opened.code, 0, opened.stderr);
-  assert.equal(opened.stdout, "");
-  assert.match(opened.stderr, /outward classifier failed/);
-  const openText = await readFile(openLedger, "utf8");
-  assert.match(openText, /outward classifier failed/);
+  const opened = await hookWithThrowingClassifier({ ...EXAMPLE_POLICY, failClosed: false }, payload, "claude-code");
+  assert.equal(opened.result.exitCode, 0);
+  assert.equal(opened.result.stdout, "");
+  assert.match(opened.logs.join("\n"), /calls were allowed \(failClosed: false\)/);
+  const openReport = formatReport(buildReport(opened.ledger.records), "/tmp/ledger.jsonl");
+  assert.match(openReport, /outward classifier failed: injected classifier failure; calls were allowed \(failClosed: false\)/);
 
-  const postLedger = join(dir, "post.jsonl");
-  await writeFile(postLedger, "", "utf8");
-  const post = await runThrowing(
-    ["hook", "--dialect", "claude-code", "--policy", closedPolicy, "--ledger", postLedger],
-    `${JSON.stringify({ ...payload, hook_event_name: "PostToolUse", tool_response: { stdout: "ok" }, duration_ms: 4 })}\n`,
+  const post = await hookWithThrowingClassifier(
+    { ...EXAMPLE_POLICY, failClosed: true },
+    { ...payload, hook_event_name: "PostToolUse", tool_response: { stdout: "ok" }, duration_ms: 4 },
+    "claude-code",
   );
-  assert.equal(post.code, 0, post.stderr);
-  const postOut = JSON.parse(post.stdout) as { decision: string; reason: string };
+  const postOut = JSON.parse(post.result.stdout) as { decision: string; reason: string };
   assert.equal(postOut.decision, "block");
   assert.match(postOut.reason, /outward classifier failed/);
-  assert.match(await readFile(postLedger, "utf8"), /outward classifier failed/);
 
-  const codexLedger = join(dir, "codex.jsonl");
-  await writeFile(codexLedger, "", "utf8");
-  const codex = await runThrowing(
-    ["hook", "--dialect", "codex", "--policy", closedPolicy, "--ledger", codexLedger],
-    `${JSON.stringify({ ...payload, turn_id: "turn-1", transcript_path: null })}\n`,
+  const codex = await hookWithThrowingClassifier(
+    { ...EXAMPLE_POLICY, failClosed: true },
+    { ...payload, turn_id: "turn-1", transcript_path: null },
+    "codex",
   );
-  assert.equal(codex.code, 0, codex.stderr);
-  const codexOut = JSON.parse(codex.stdout) as {
+  const codexOut = JSON.parse(codex.result.stdout) as {
     decision: string;
     hookSpecificOutput: { permissionDecision: string };
   };
   assert.equal(codexOut.decision, "block");
   assert.equal(codexOut.hookSpecificOutput.permissionDecision, "deny");
-  assert.match(await readFile(codexLedger, "utf8"), /outward classifier failed/);
+});
+
+test("classifier throw keeps an existing deny or ask when failClosed is false", async () => {
+  const payload = {
+    session_id: "cc-keep",
+    transcript_path: "/tmp/transcript.jsonl",
+    cwd: "/tmp/project",
+    hook_event_name: "PreToolUse",
+    tool_name: "Bash",
+    tool_input: { command: "git push --force origin main" },
+    tool_use_id: "toolu_keep",
+  };
+  const denyPolicy = {
+    defaultAction: "allow",
+    failClosed: false,
+    rules: [{ id: "deny-bash", tool: "Bash", action: "deny", reason: "Deny all Bash" }],
+  };
+  const denied = await hookWithThrowingClassifier(denyPolicy, payload, "claude-code");
+  assert.equal(denied.result.exitCode, 0);
+  const denyOut = JSON.parse(denied.result.stdout) as { hookSpecificOutput: { permissionDecision: string } };
+  assert.equal(denyOut.hookSpecificOutput.permissionDecision, "deny");
+  assert.match(denied.logs.join("\n"), /calls were denied/);
+
+  const askPolicy = {
+    defaultAction: "allow",
+    failClosed: false,
+    rules: [{ id: "ask-bash", tool: "Bash", action: "ask", reason: "Ask on Bash" }],
+  };
+  const asked = await hookWithThrowingClassifier(askPolicy, payload, "claude-code");
+  assert.equal(asked.result.exitCode, 0);
+  const askOut = JSON.parse(asked.result.stdout) as { hookSpecificOutput: { permissionDecision: string } };
+  assert.equal(askOut.hookSpecificOutput.permissionDecision, "ask");
+  assert.match(asked.logs.join("\n"), /calls were asked/);
 });
 
 test("Call Summary asked count reconciles and approved asks show ask -> approved", { timeout: 20_000 }, async () => {
