@@ -5,7 +5,9 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.0] - 2027-01-02
+
+`report` lists hard-to-reverse outward actions. Policy rules can match those actions with `outward: true`. README includes a copy-paste fail-closed policy that asks before them. If the outward classifier throws, the hook writes a `policy_error` and can only keep or tighten an existing decision. Call Summary counts pending asks in `asked`.
 
 ### Added
 
@@ -137,6 +139,7 @@ First npm release. 0.1.0 was tagged on GitHub but never published to npm.
 - `report` (human and `--json`), `init`, `--help`, and `--version`.
 - MIT license. Zero runtime dependencies.
 
+[0.6.0]: https://github.com/flyer103/agent-tool-ledger/releases/tag/v0.6.0
 [0.5.0]: https://github.com/flyer103/agent-tool-ledger/releases/tag/v0.5.0
 [0.4.0]: https://github.com/flyer103/agent-tool-ledger/releases/tag/v0.4.0
 [0.3.0]: https://github.com/flyer103/agent-tool-ledger/releases/tag/v0.3.0
