@@ -1,7 +1,15 @@
 import { BLOAT_TOKEN_THRESHOLD } from "./catalog.js";
 import { parseSince } from "./duration.js";
 import { filterRecords, harnessDisplayName, inferSessionHosts, ledgerWriteKey } from "./ledger.js";
-import { classifyLedgerCall, formatOutwardKind, type OutwardKind } from "./outward.js";
+import {
+  argsFromPreview,
+  classifyLedgerCalls,
+  commandFromArgs,
+  formatOutwardKind,
+  redactCommandPreview,
+  type DefaultBranchState,
+  type OutwardKind,
+} from "./outward.js";
 import {
   formatBytes,
   formatSignedBytes,
@@ -74,9 +82,10 @@ export interface OutwardActionRow {
   sessionId: string;
   kind: OutwardKind;
   force: boolean;
-  defaultBranch: boolean;
+  defaultBranch: DefaultBranchState;
+  defaultBranchName?: string;
   preview: string;
-  decision: Decision | "none";
+  decision: Decision | "ask -> approved" | "none";
 }
 
 export interface ContextLoadTool {
@@ -174,6 +183,7 @@ export interface Report {
     nestedWarned: number;
     nestedErrors: number;
     allowed: number;
+    asked: number;
     denied: number;
     warned: number;
     errors: number;
@@ -406,7 +416,9 @@ export function buildSuggestions(input: {
     const action =
       bucket.decision === "warn"
         ? "Tighten it to deny or narrow its pattern."
-        : "Narrow its pattern or confirm those calls should stay blocked.";
+        : bucket.decision === "ask"
+          ? "Confirm those calls should stay gated, or narrow the rule."
+          : "Narrow its pattern or confirm those calls should stay blocked.";
     const impact = bucket.decision === "warn" ? 450 + bucket.count : 550 + bucket.count;
     suggestions.push({
       kind: "policy_match",
@@ -498,6 +510,7 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
   const forwarded = summaryCalls.filter((call) => call.decision !== "deny");
 
   const allowed = summaryCalls.filter((call) => call.decision === "allow").length;
+  const asked = summaryCalls.filter((call) => call.decision === "ask").length;
   const denied = summaryCalls.filter((call) => call.decision === "deny").length;
   const warned = summaryCalls.filter((call) => call.decision === "warn").length;
   const errors = summaryCalls.filter((call) => call.isError && call.decision !== "deny").length;
@@ -597,19 +610,26 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
 
   const outwardActions: OutwardActionRow[] = [];
   for (const call of calls) {
-    const match = classifyLedgerCall(call);
-    if (match === undefined) continue;
-    const preview = call.argPreview ?? match.command;
-    outwardActions.push({
-      ts: call.ts,
-      source: ledgerWriteKey(call, sessionHosts),
-      sessionId: call.sessionId,
-      kind: match.kind,
-      force: match.force,
-      defaultBranch: match.defaultBranch,
-      preview,
-      decision: call.decision,
-    });
+    const matches = classifyLedgerCalls(call);
+    if (matches.length === 0) continue;
+    const command =
+      call.argPreview !== undefined ? commandFromArgs(argsFromPreview(call.argPreview)) ?? call.argPreview : matches[0]?.command;
+    const preview = redactCommandPreview(command ?? "");
+    const decision = call.askApproved === true ? "ask -> approved" : call.decision;
+    for (const match of matches) {
+      const row: OutwardActionRow = {
+        ts: call.ts,
+        source: ledgerWriteKey(call, sessionHosts),
+        sessionId: call.sessionId,
+        kind: match.kind,
+        force: match.force,
+        defaultBranch: match.defaultBranch,
+        preview,
+        decision,
+      };
+      if (match.defaultBranchName !== undefined) row.defaultBranchName = match.defaultBranchName;
+      outwardActions.push(row);
+    }
   }
   outwardActions.sort((a, b) => a.ts.localeCompare(b.ts) || a.sessionId.localeCompare(b.sessionId));
 
@@ -734,6 +754,7 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
       nestedWarned,
       nestedErrors,
       allowed,
+      asked,
       denied,
       warned,
       errors,
@@ -912,6 +933,7 @@ export function formatReport(report: Report, ledgerPath: string): string {
     lines.push(`  nested    ${report.summary.nested}   in-sandbox, not counted in calls${status}`);
   }
   lines.push(`  allowed   ${report.summary.allowed}`);
+  lines.push(`  asked     ${report.summary.asked}`);
   lines.push(`  denied    ${report.summary.denied}`);
   lines.push(`  warned    ${report.summary.warned}`);
   lines.push(`  errors    ${report.summary.errors}`);

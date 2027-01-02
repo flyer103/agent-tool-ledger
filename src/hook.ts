@@ -120,7 +120,7 @@ function preToolDecision(
   return decision;
 }
 
-function preDenyStdout(dialect: HookDialect, reason: string): string {
+export function preDenyStdout(dialect: HookDialect, reason: string): string {
   if (dialect === "codex") {
     return `${JSON.stringify({
       decision: "block",
@@ -151,7 +151,7 @@ function preAskStdout(reason: string): string {
   })}\n`;
 }
 
-function postBlockStdout(reason: string, extra?: Record<string, unknown>): string {
+export function postBlockStdout(reason: string, extra?: Record<string, unknown>): string {
   return `${JSON.stringify({
     decision: "block",
     reason,
@@ -231,7 +231,10 @@ function toolCallRecord(input: {
     if (outward !== undefined) {
       record.outwardKind = outward.outwardKind;
       if (outward.outwardForce === true) record.outwardForce = true;
-      if (outward.outwardDefaultBranch === true) record.outwardDefaultBranch = true;
+      if (outward.outwardDefaultBranch !== undefined) record.outwardDefaultBranch = outward.outwardDefaultBranch;
+      if (outward.outwardDefaultBranchName !== undefined) {
+        record.outwardDefaultBranchName = outward.outwardDefaultBranchName;
+      }
       if (record.argPreview === undefined && outward.argPreview !== undefined) {
         record.argPreview = outward.argPreview;
       }
@@ -259,6 +262,47 @@ const ALLOW_ON_INVALID_POLICY_WHEN_FAIL_OPEN = true;
 function denyOnInvalidPolicy(failClosed: boolean): boolean {
   if (failClosed) return true;
   return !ALLOW_ON_INVALID_POLICY_WHEN_FAIL_OPEN;
+}
+
+async function classifierFailure(
+  err: unknown,
+  opts: HookRunOptions,
+  input: {
+    dialect: HookDialect;
+    event: string;
+    sessionId: string;
+    server: string;
+    source: string;
+    host: string;
+    now: number;
+    log: (message: string) => void;
+  },
+): Promise<HookRunResult> {
+  const detail = err instanceof Error ? err.message : String(err);
+  const message = `outward classifier failed: ${detail}`;
+  input.log(message);
+  await writeRecord(
+    opts.ledger,
+    policyErrorRecord({
+      now: input.now,
+      sessionId: input.sessionId,
+      server: input.server,
+      message,
+      source: input.source,
+      host: input.host,
+    }),
+    input.log,
+  );
+  if (!opts.policy.failClosed) {
+    return { exitCode: 0, stdout: "" };
+  }
+  if (input.event === "PreToolUse") {
+    return { exitCode: 0, stdout: preDenyStdout(input.dialect, message) };
+  }
+  if (input.event === "PostToolUse") {
+    return { exitCode: 0, stdout: postBlockStdout(message) };
+  }
+  return { exitCode: 2, stdout: "" };
 }
 
 function policyErrorRecord(input: {
@@ -403,16 +447,30 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
   const argFindings = findingsOf(event.toolInput, "arg");
 
   if (event.event === "PreToolUse") {
-    const decision = preToolDecision(opts.policy, names, event.toolInput, argFindings);
+    let decision: PolicyDecision;
+    try {
+      decision = preToolDecision(opts.policy, names, event.toolInput, argFindings);
+    } catch (err) {
+      return classifierFailure(err, opts, {
+        dialect,
+        event: event.event,
+        sessionId: event.sessionId,
+        server: names.server,
+        source,
+        host,
+        now: now(),
+        log,
+      });
+    }
 
     if (decision.action === "deny" || (decision.action === "ask" && dialect === "codex")) {
       const reason =
         decision.action === "ask"
           ? askReason(decision.reason ?? blockedMessage(decision))
           : blockedMessage(decision);
-      const wrote = await writeRecord(
-        opts.ledger,
-        toolCallRecord({
+      let denyRecord: ToolCallRecord;
+      try {
+        denyRecord = toolCallRecord({
           now: now(),
           sessionId: event.sessionId,
           server: names.server,
@@ -429,9 +487,20 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
           toolUseId: event.toolUseId,
           argPreview: previewForCall(opts.policy, "deny", argFindings, event.toolInput),
           toolInput: event.toolInput,
-        }),
-        log,
-      );
+        });
+      } catch (err) {
+        return classifierFailure(err, opts, {
+          dialect,
+          event: event.event,
+          sessionId: event.sessionId,
+          server: names.server,
+          source,
+          host,
+          now: now(),
+          log,
+        });
+      }
+      const wrote = await writeRecord(opts.ledger, denyRecord, log);
       if (!wrote && failClosed) {
         return fail("ledger write failed", dialect, "PreToolUse");
       }
@@ -441,9 +510,9 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
 
     if (decision.action === "ask") {
       const reason = decision.reason ?? blockedMessage(decision);
-      const wrote = await writeRecord(
-        opts.ledger,
-        toolCallRecord({
+      let askRecord: ToolCallRecord;
+      try {
+        askRecord = toolCallRecord({
           now: now(),
           sessionId: event.sessionId,
           server: names.server,
@@ -460,9 +529,20 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
           toolUseId: event.toolUseId,
           argPreview: previewForCall(opts.policy, "ask", argFindings, event.toolInput),
           toolInput: event.toolInput,
-        }),
-        log,
-      );
+        });
+      } catch (err) {
+        return classifierFailure(err, opts, {
+          dialect,
+          event: event.event,
+          sessionId: event.sessionId,
+          server: names.server,
+          source,
+          host,
+          now: now(),
+          log,
+        });
+      }
+      const wrote = await writeRecord(opts.ledger, askRecord, log);
       if (!wrote && failClosed) {
         return fail("ledger write failed", dialect, "PreToolUse");
       }
@@ -471,9 +551,9 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
     }
 
     if (decision.action === "warn") {
-      const wrote = await writeRecord(
-        opts.ledger,
-        toolCallRecord({
+      let warnRecord: ToolCallRecord;
+      try {
+        warnRecord = toolCallRecord({
           now: now(),
           sessionId: event.sessionId,
           server: names.server,
@@ -490,9 +570,20 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
           toolUseId: event.toolUseId,
           argPreview: previewForCall(opts.policy, "warn", argFindings, event.toolInput),
           toolInput: event.toolInput,
-        }),
-        log,
-      );
+        });
+      } catch (err) {
+        return classifierFailure(err, opts, {
+          dialect,
+          event: event.event,
+          sessionId: event.sessionId,
+          server: names.server,
+          source,
+          host,
+          now: now(),
+          log,
+        });
+      }
+      const wrote = await writeRecord(opts.ledger, warnRecord, log);
       if (!wrote && failClosed) {
         return fail("ledger write failed", dialect, "PreToolUse");
       }
@@ -517,36 +608,61 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
     }
   }
 
-  const preDecision = preToolDecision(opts.policy, names, event.toolInput, argFindings);
+  let preDecision: PolicyDecision;
+  try {
+    preDecision = preToolDecision(opts.policy, names, event.toolInput, argFindings);
+  } catch (err) {
+    return classifierFailure(err, opts, {
+      dialect,
+      event: event.event,
+      sessionId: event.sessionId,
+      server: names.server,
+      source,
+      host,
+      now: now(),
+      log,
+    });
+  }
   const recordedDecision =
     preDecision.action === "deny" || preDecision.action === "ask" ? "allow" : preDecision.action;
   // Without tool_use_id, report cannot collapse the PreToolUse warn line with
   // this completion, so skip the second write and keep the call counted once.
   const skipDuplicateWarn = recordedDecision === "warn" && event.toolUseId === undefined;
-  const wrote = skipDuplicateWarn
-    ? true
-    : await writeRecord(
-        opts.ledger,
-        toolCallRecord({
-          now: now(),
-          sessionId: event.sessionId,
-          server: names.server,
-          tool: names.tool,
-          decision: recordedDecision,
-          matchedRule: preDecision.matchedRule,
-          durationMs: event.durationMs,
-          argBytes: byteLength(event.toolInput),
-          resultBytes: byteLength(outboundResponse),
-          isError: event.isError,
-          secretFindings,
-          source,
-          host,
-          toolUseId: event.toolUseId,
-          argPreview: previewForCall(opts.policy, recordedDecision, secretFindings, event.toolInput),
-          toolInput: event.toolInput,
-        }),
+  let postRecord: ToolCallRecord | undefined;
+  if (!skipDuplicateWarn) {
+    try {
+      postRecord = toolCallRecord({
+        now: now(),
+        sessionId: event.sessionId,
+        server: names.server,
+        tool: names.tool,
+        decision: recordedDecision,
+        matchedRule: preDecision.matchedRule,
+        durationMs: event.durationMs,
+        argBytes: byteLength(event.toolInput),
+        resultBytes: byteLength(outboundResponse),
+        isError: event.isError,
+        secretFindings,
+        source,
+        host,
+        toolUseId: event.toolUseId,
+        argPreview: previewForCall(opts.policy, recordedDecision, secretFindings, event.toolInput),
+        toolInput: event.toolInput,
+      });
+    } catch (err) {
+      return classifierFailure(err, opts, {
+        dialect,
+        event: event.event,
+        sessionId: event.sessionId,
+        server: names.server,
+        source,
+        host,
+        now: now(),
         log,
-      );
+      });
+    }
+  }
+  const wrote = skipDuplicateWarn || postRecord === undefined ? true : await writeRecord(opts.ledger, postRecord, log);
   if (!wrote && failClosed) {
     return fail("ledger write failed", dialect, "PostToolUse");
   }

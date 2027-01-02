@@ -318,7 +318,10 @@ export class ProxySession {
     if (outward !== undefined) {
       record.outwardKind = outward.outwardKind;
       if (outward.outwardForce === true) record.outwardForce = true;
-      if (outward.outwardDefaultBranch === true) record.outwardDefaultBranch = true;
+      if (outward.outwardDefaultBranch !== undefined) record.outwardDefaultBranch = outward.outwardDefaultBranch;
+      if (outward.outwardDefaultBranchName !== undefined) {
+        record.outwardDefaultBranchName = outward.outwardDefaultBranchName;
+      }
       if (record.argPreview === undefined && outward.argPreview !== undefined) {
         record.argPreview = outward.argPreview;
       }
