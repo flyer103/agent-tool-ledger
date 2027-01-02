@@ -1,6 +1,7 @@
 import { BLOAT_TOKEN_THRESHOLD } from "./catalog.js";
 import { parseSince } from "./duration.js";
-import { filterRecords, harnessDisplayName } from "./ledger.js";
+import { filterRecords, harnessDisplayName, inferSessionHosts, ledgerWriteKey } from "./ledger.js";
+import { classifyLedgerCall, formatOutwardKind, type OutwardKind } from "./outward.js";
 import {
   formatBytes,
   formatSignedBytes,
@@ -65,6 +66,17 @@ export interface MatchedCallRow {
   decision: Decision;
   matchedRule?: string;
   argPreview?: string;
+}
+
+export interface OutwardActionRow {
+  ts: string;
+  source: string;
+  sessionId: string;
+  kind: OutwardKind;
+  force: boolean;
+  defaultBranch: boolean;
+  preview: string;
+  decision: Decision | "none";
 }
 
 export interface ContextLoadTool {
@@ -172,6 +184,7 @@ export interface Report {
   };
   secrets: SecretRow[];
   matched: MatchedCallRow[];
+  outwardActions: OutwardActionRow[];
   contextLoad: ContextLoad | null;
   context: ContextServer[];
   policyErrors: string[];
@@ -476,6 +489,7 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
 
   const calls = collapseCallsByToolUseId(filtered.filter(isToolCall));
   const { countedCalls, nestedCalls } = splitCountedCalls(calls);
+  const sessionHosts = inferSessionHosts(filtered);
 
   const summaryCalls = countedCalls;
   const nestedDenied = nestedCalls.filter((call) => call.decision === "deny").length;
@@ -580,6 +594,24 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
       if (secret.argPreview === undefined && call.argPreview !== undefined) secret.argPreview = call.argPreview;
     }
   }
+
+  const outwardActions: OutwardActionRow[] = [];
+  for (const call of calls) {
+    const match = classifyLedgerCall(call);
+    if (match === undefined) continue;
+    const preview = call.argPreview ?? match.command;
+    outwardActions.push({
+      ts: call.ts,
+      source: ledgerWriteKey(call, sessionHosts),
+      sessionId: call.sessionId,
+      kind: match.kind,
+      force: match.force,
+      defaultBranch: match.defaultBranch,
+      preview,
+      decision: call.decision,
+    });
+  }
+  outwardActions.sort((a, b) => a.ts.localeCompare(b.ts) || a.sessionId.localeCompare(b.sessionId));
 
   const hookMode = calls.length > 0 && calls.every((call) => isHookSource(call.source));
   // Orphan nested calls are counted as top-level, so their bytes join Context Load.
@@ -721,6 +753,7 @@ export function buildReport(records: LedgerRecord[], filter: ReportFilter = {}):
     },
     secrets,
     matched,
+    outwardActions,
     contextLoad,
     context,
     policyErrors,
@@ -953,6 +986,18 @@ export function formatReport(report: Report, ledgerPath: string): string {
     }
     if (report.matched.length > 20) {
       lines.push(`  … and ${report.matched.length - 20} more`);
+    }
+  }
+
+  if (report.outwardActions.length > 0) {
+    lines.push("");
+    lines.push("Outward Actions");
+    lines.push(`  ${report.outwardActions.length} ${plural(report.outwardActions.length, "call")}`);
+    for (const row of report.outwardActions) {
+      const kind = formatOutwardKind(row);
+      lines.push(
+        `  ${formatLocalTimestamp(row.ts)}  ${row.source}  ${row.sessionId}  ${kind}  ${row.decision}  ${row.preview}`,
+      );
     }
   }
 

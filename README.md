@@ -151,7 +151,7 @@ agent-tool-ledger hook --policy "$HOME/.agent-tool-ledger/policy.json" --ledger 
 
 Omit `--dialect` to detect Codex from `turn_id` or `"transcript_path": null`. Otherwise the payload is treated as Claude Code. Pass `--dialect claude-code` or `--dialect codex` to force the protocol. Pass `--host <name>` to record built-in tools under that server label; the default is the dialect name. `mcp__<server>__<tool>` names keep the MCP server. `source` stays `hook:<dialect>`.
 
-On `PreToolUse`, a matching `deny` rule, or a secret in the tool input when `secretAction` is `deny` or `ask`, blocks the call. A matching `warn` rule, or a secret in the tool input when `secretAction` is `warn`, is allowed and written to the ledger as `decision: "warn"`. Claude Code `ask` returns `permissionDecision: "ask"`. Codex has no ask path, so ask becomes deny and the reason says so. On `PostToolUse`, the hook records duration and secret findings. `report` counts a call once when both `PreToolUse` and `PostToolUse` carry the same `tool_use_id` in the same session: it keeps the completion's duration and result size, and keeps warn, deny, and secret data from the earlier line. `--redact-secrets` asks the host to replace secrets in the tool result.
+On `PreToolUse`, a matching `deny` rule, or a secret in the tool input when `secretAction` is `deny` or `ask`, blocks the call. A matching `warn` rule, or a secret in the tool input when `secretAction` is `warn`, is allowed and written to the ledger as `decision: "warn"`. Claude Code `ask` returns `permissionDecision: "ask"` and writes `decision: "ask"` so `report` can show it. Codex has no ask path, so ask becomes deny and the reason says so. On `PostToolUse`, the hook records duration and secret findings. `report` counts a call once when both `PreToolUse` and `PostToolUse` carry the same `tool_use_id` in the same session: it keeps the completion's duration and result size, and keeps warn, deny, ask, and secret data from the earlier line. `--redact-secrets` asks the host to replace secrets in the tool result.
 
 Hook-mode `durationMs` is `0` when the host does not send a duration. Claude Code documents `duration_ms` as optional on `PostToolUse`, and the dsh Claude Code and Codex bridges build `PostToolUse` payloads without that field. When every call in the selected window is from a hook source, `report` prints latency as `n/a (hook mode)` and shows average result tokens in the top-tools table.
 
@@ -306,7 +306,25 @@ agent-tool-ledger doctor [--json] [--ledger <path>]
 }
 ```
 
-Rules are evaluated in order. The first match wins. `server` and `tool` are exact strings or globs (`fs_*`, `*_delete`). `argPatterns` are regular expressions matched against the serialized tool arguments; any one pattern is enough. Actions are `allow`, `deny`, `warn`, and `ask`.
+Rules are evaluated in order. The first match wins. `server` and `tool` are exact strings or globs (`fs_*`, `*_delete`). `argPatterns` are regular expressions matched against the serialized tool arguments; any one pattern is enough. `"outward": true` matches only when the same deterministic classifier `report` uses finds a hard-to-reverse outward action (`git push`, tag push, `gh release create`, `npm`/`pnpm`/`yarn publish`, `docker push`, `gh pr merge`) in the tool arguments. Actions are `allow`, `deny`, `warn`, and `ask`.
+
+Outward actions should default to `ask` with `"failClosed": true`. A classifier that silently fails is no guard; fail closed.
+
+```json
+{
+  "defaultAction": "allow",
+  "failClosed": true,
+  "rules": [
+    {
+      "id": "ask-outward",
+      "tool": ["*shell*", "Bash", "bash", "exec_command", "local_shell", "shell_command", "Shell", "run_terminal_cmd", "PowerShell", "Monitor"],
+      "outward": true,
+      "action": "ask",
+      "reason": "Outward, hard-to-reverse action"
+    }
+  ]
+}
+```
 
 The policy file is validated when it is loaded. Unknown keys at the top level or inside a rule are errors that name the field and its location, for example `policy.json: rules[2]: unknown field "patterns" (did you mean "argPatterns"?)`. `wrap` and `report --policy` print that error and exit non-zero. A misspelled `rules` key is rejected at load.
 
@@ -318,7 +336,9 @@ On `deny`, the request is not forwarded. The client receives a JSON-RPC result w
 
 Each ledger line is a versioned JSON object: `session_start`, `tools_catalog`, `tool_call`, `session_end`, or `policy_error`. Records may include `source` (`wrap`, `hook:claude-code`, or `hook:codex`). Hook records also store `host` (`claude-code`, `codex`, `dsh`, or another `--host` label) so last-write and Trends attribution do not depend on `source` alone. A `policy_error` stores the validation message and no tool arguments or secrets.
 
-A `tool_call` stores the timestamp, session, server, tool, decision, optional matched rule, duration, argument and result sizes, error flag, and secret findings. Findings keep a rule id, direction (`arg` or `result`), and a masked preview such as `ghp_****9f2a`. Raw secrets and raw arguments are not written unless `recordMatchedArgs` is enabled; then a matched call stores only a masked, truncated `argPreview` of the tool input (JSON-serialized, secret-scanner matches replaced by their masked previews, whitespace collapsed, at most 160 characters). Plain allowed calls never get that field.
+A `tool_call` stores the timestamp, session, server, tool, decision, optional matched rule, duration, argument and result sizes, error flag, and secret findings. Findings keep a rule id, direction (`arg` or `result`), and a masked preview such as `ghp_****9f2a`. Raw secrets and raw arguments are not written unless `recordMatchedArgs` is enabled; then a matched call stores only a masked, truncated `argPreview` of the tool input (JSON-serialized, secret-scanner matches replaced by their masked previews, whitespace collapsed, at most 160 characters). Plain allowed calls never get that field, except an outward action, which stores the same redacted `argPreview` plus `outwardKind` so `report` can list it.
+
+When the selected window has outward actions, `report` prints an `Outward Actions` section: chronological rows with time, source (`claude-code`, `codex`, `dsh`, or `wrap`), session, action kind (force and default-branch `main`/`master` flagged on `git push` when detectable), policy decision, and the redacted command preview. The section is omitted when the window has none. `--json` includes the same `outwardActions` array. Detection is deterministic and does not call a model. Quoted text such as `echo "git push"` is not treated as a push.
 
 `report` ends with a `Suggestions` section. Each line names a concrete tool and the number behind it, then says what to do. The rules use totals the report already computes: an invalid policy, secret findings, nested errors, policy warn/deny matches, a single result of at least 32 KiB, and a tool that holds at least 40% of Context Load once that load is at least 1000 estimated tokens. Policy-match lines name the recorded rule id and count. Nested-error lines name the parent tool when that parent call is present. Unredacted-secret lines say to add `--redact-secrets` to the hook command. At most five suggestions, ordered by impact. When nothing is actionable the section prints one `none` line. `--json` includes the same `suggestions` array.
 
@@ -351,7 +371,7 @@ On each completed `tools/list`, the ledger stores a catalog snapshot: tool name,
 - It is not an LLM gateway. Model traffic never passes through it.
 - It is not a sandbox. The upstream server still runs with your user permissions. Policy can refuse a call; it cannot contain the process.
 - It does not phone home. There is no cloud telemetry.
-- It does not store raw tool arguments or raw secrets. With `recordMatchedArgs`, matched calls keep only a masked, truncated argument preview.
+- It does not store raw tool arguments or raw secrets. With `recordMatchedArgs`, matched calls keep only a masked, truncated argument preview. Outward actions keep that same preview so the report can list them.
 - It does not rewrite the MCP handshake or hide protocol fields.
 
 ## Hosted / Team

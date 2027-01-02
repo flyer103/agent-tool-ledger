@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 
+import { classifyOutward } from "./outward.js";
 import type { Decision } from "./types.js";
 
 /** Allowed keys on a policy object. Runtime validator and PolicyInput stay in lockstep. */
@@ -7,7 +8,7 @@ export const POLICY_KEYS = ["defaultAction", "secretAction", "failClosed", "reco
 export type PolicyKey = (typeof POLICY_KEYS)[number];
 
 /** Allowed keys on a rule object. Runtime validator and PolicyRuleInput stay in lockstep. */
-export const RULE_KEYS = ["id", "server", "tool", "argPatterns", "action", "reason"] as const;
+export const RULE_KEYS = ["id", "server", "tool", "argPatterns", "outward", "action", "reason"] as const;
 export type RuleKey = (typeof RULE_KEYS)[number];
 
 export interface PolicyRuleInput {
@@ -20,6 +21,11 @@ export interface PolicyRuleInput {
    */
   tool?: string | string[];
   argPatterns?: string[];
+  /**
+   * When true, the rule matches only if `classifyOutward` finds a
+   * hard-to-reverse outward action in the tool arguments.
+   */
+  outward?: boolean;
   action: Decision;
   reason?: string;
 }
@@ -47,6 +53,7 @@ export interface CompiledRule {
   server?: string;
   tool?: string | string[];
   argPatterns: RegExp[];
+  outward: boolean;
   action: Decision;
   reason?: string;
 }
@@ -366,7 +373,14 @@ export function parsePolicy(raw: unknown, source = "policy"): CompiledPolicy {
         }
       }
     }
-    const compiled: CompiledRule = { id, argPatterns, action: item.action };
+    let outward = false;
+    if (item.outward !== undefined) {
+      if (typeof item.outward !== "boolean") {
+        throw new Error(`${source}: ${location} outward must be a boolean`);
+      }
+      outward = item.outward;
+    }
+    const compiled: CompiledRule = { id, argPatterns, outward, action: item.action };
     if (server !== undefined) compiled.server = server;
     if (tool !== undefined) compiled.tool = tool;
     if (reason !== undefined) compiled.reason = reason;
@@ -459,6 +473,7 @@ export function evaluatePolicy(policy: CompiledPolicy, input: CallMatchInput): P
       });
       if (!matched) continue;
     }
+    if (rule.outward && classifyOutward(input.tool, input.arguments) === undefined) continue;
     const decision: PolicyDecision = { action: rule.action, matchedRule: rule.id };
     if (rule.reason !== undefined) decision.reason = rule.reason;
     return decision;

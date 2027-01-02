@@ -1,3 +1,4 @@
+import { outwardRecordFields } from "./outward.js";
 import { blockedMessage, evaluatePolicy, type CompiledPolicy, type PolicyDecision } from "./policy.js";
 import { inspectValue, matchedArgPreview, redactValue, shouldRecordArgPreview } from "./secrets.js";
 import type { Decision, LedgerWriter, PolicyErrorRecord, SecretFinding, ToolCallRecord } from "./types.js";
@@ -204,6 +205,7 @@ function toolCallRecord(input: {
   host: string;
   toolUseId?: string;
   argPreview?: string;
+  toolInput?: unknown;
 }): ToolCallRecord {
   const record: ToolCallRecord = {
     v: 1,
@@ -224,6 +226,17 @@ function toolCallRecord(input: {
   if (input.matchedRule !== undefined) record.matchedRule = input.matchedRule;
   if (input.toolUseId !== undefined) record.toolUseId = input.toolUseId;
   if (input.argPreview !== undefined) record.argPreview = input.argPreview;
+  if (input.toolInput !== undefined) {
+    const outward = outwardRecordFields(input.tool, input.toolInput);
+    if (outward !== undefined) {
+      record.outwardKind = outward.outwardKind;
+      if (outward.outwardForce === true) record.outwardForce = true;
+      if (outward.outwardDefaultBranch === true) record.outwardDefaultBranch = true;
+      if (record.argPreview === undefined && outward.argPreview !== undefined) {
+        record.argPreview = outward.argPreview;
+      }
+    }
+  }
   return record;
 }
 
@@ -415,6 +428,7 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
           host,
           toolUseId: event.toolUseId,
           argPreview: previewForCall(opts.policy, "deny", argFindings, event.toolInput),
+          toolInput: event.toolInput,
         }),
         log,
       );
@@ -427,6 +441,31 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
 
     if (decision.action === "ask") {
       const reason = decision.reason ?? blockedMessage(decision);
+      const wrote = await writeRecord(
+        opts.ledger,
+        toolCallRecord({
+          now: now(),
+          sessionId: event.sessionId,
+          server: names.server,
+          tool: names.tool,
+          decision: "ask",
+          matchedRule: decision.matchedRule,
+          durationMs: 0,
+          argBytes: byteLength(event.toolInput),
+          resultBytes: 0,
+          isError: false,
+          secretFindings: argFindings,
+          source,
+          host,
+          toolUseId: event.toolUseId,
+          argPreview: previewForCall(opts.policy, "ask", argFindings, event.toolInput),
+          toolInput: event.toolInput,
+        }),
+        log,
+      );
+      if (!wrote && failClosed) {
+        return fail("ledger write failed", dialect, "PreToolUse");
+      }
       log(`ask ${names.tool} dialect=${dialect} ${reason}`);
       return { exitCode: 0, stdout: preAskStdout(reason) };
     }
@@ -450,6 +489,7 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
           host,
           toolUseId: event.toolUseId,
           argPreview: previewForCall(opts.policy, "warn", argFindings, event.toolInput),
+          toolInput: event.toolInput,
         }),
         log,
       );
@@ -503,6 +543,7 @@ export async function handleHookEvent(raw: string, opts: HookRunOptions): Promis
           host,
           toolUseId: event.toolUseId,
           argPreview: previewForCall(opts.policy, recordedDecision, secretFindings, event.toolInput),
+          toolInput: event.toolInput,
         }),
         log,
       );

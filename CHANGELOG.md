@@ -5,6 +5,13 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `report` prints an `Outward Actions` section when the window contains hard-to-reverse outward actions: `git push` (force, `--force-with-lease`, `+refspec`, and `main`/`master` when detectable), tag push, `gh release create`, `npm`/`pnpm`/`yarn publish`, `docker push`, and `gh pr merge`. Rows are chronological and show time, source, session, kind, policy decision, and a redacted command preview. The section is omitted when the window has none. `--json` includes `outwardActions`. Detection is deterministic; `echo "git push"` is not a match.
+- Policy rule field `outward` (boolean). When true, the rule matches only if that same classifier finds an outward action, so report and policy stay in one place. README includes a copy-paste policy that asks on those actions with `failClosed: true`.
+
 ## [0.5.0] - 2027-01-02
 
 ### Added

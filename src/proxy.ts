@@ -1,5 +1,6 @@
 import { analyzeTools } from "./catalog.js";
 import { isJsonRpcId, isJsonRpcResponse, isRecord, idKey, parseFrame } from "./jsonrpc.js";
+import { outwardRecordFields } from "./outward.js";
 import { blockedMessage, evaluatePolicy, type CompiledPolicy } from "./policy.js";
 import { inspectValue, matchedArgPreview, redactValue, shouldRecordArgPreview } from "./secrets.js";
 import type { Decision, LedgerWriter, SecretFinding, ToolCallRecord } from "./types.js";
@@ -312,6 +313,15 @@ export class ProxySession {
     if (input.matchedRule !== undefined) record.matchedRule = input.matchedRule;
     if (shouldRecordArgPreview(this.opts.policy.recordMatchedArgs, input.decision, input.secretFindings)) {
       record.argPreview = matchedArgPreview(input.arguments);
+    }
+    const outward = outwardRecordFields(input.tool, input.arguments);
+    if (outward !== undefined) {
+      record.outwardKind = outward.outwardKind;
+      if (outward.outwardForce === true) record.outwardForce = true;
+      if (outward.outwardDefaultBranch === true) record.outwardDefaultBranch = true;
+      if (record.argPreview === undefined && outward.argPreview !== undefined) {
+        record.argPreview = outward.argPreview;
+      }
     }
     return record;
   }

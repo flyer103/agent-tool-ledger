@@ -61,6 +61,15 @@ function mergeCallRecords(earlier: ToolCallRecord, later: ToolCallRecord): ToolC
   if (later.argPreview === undefined && earlier.argPreview !== undefined) {
     merged.argPreview = earlier.argPreview;
   }
+  if (later.outwardKind === undefined && earlier.outwardKind !== undefined) {
+    merged.outwardKind = earlier.outwardKind;
+  }
+  if (later.outwardForce !== true && earlier.outwardForce === true) {
+    merged.outwardForce = true;
+  }
+  if (later.outwardDefaultBranch !== true && earlier.outwardDefaultBranch === true) {
+    merged.outwardDefaultBranch = true;
+  }
   return merged;
 }
 
