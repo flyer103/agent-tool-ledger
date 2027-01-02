@@ -73,11 +73,14 @@ test("empty previous window prints one honest Trends line and no fake deltas", (
     call({ tool: "read_file", ts: "2027-01-02T10:00:00.000Z", resultBytes: 40 }),
   ];
   const report = buildReport(records, { since: "24h", now: NOW });
-  assert.equal(report.trends.available, false);
+  assert.equal(report.trends.comparison, "none");
+  assert.equal(report.trends.reason !== null, true);
   assert.equal(report.trends.tools.length, 0);
   assert.equal(report.trends.regressions.length, 0);
-  assert.match(report.trends.unavailableReason ?? "", /no data before /);
-  assert.match(report.trends.unavailableReason ?? "", /previous 24h of history/);
+  assert.match(report.trends.reason ?? "", /no data before /);
+  assert.match(report.trends.reason ?? "", /previous 24h of history/);
+  assert.equal("available" in report.trends, false);
+  assert.equal("unavailableReason" in report.trends, false);
   const text = formatReport(report, "/tmp/ledger.jsonl");
   assert.match(text, /Trends/);
   assert.match(
@@ -124,7 +127,8 @@ test("result-byte regression needs both 2x and +100KiB", () => {
     }),
   ];
   const report = buildReport(records, { since: "24h", now: NOW });
-  assert.equal(report.trends.available, true);
+  assert.equal(report.trends.comparison, "partial");
+  assert.match(report.trends.reason ?? "", /baseline partial: history starts /);
   assert.equal(report.trends.regressions.length, 1);
   assert.equal(report.trends.regressions[0]?.tool, "web_search");
   assert.equal(report.trends.regressions[0]?.resultBytesNow, 400_000);
@@ -296,14 +300,27 @@ test("older history with an empty previous window is not reported as missing his
     call({ tool: "fresh_tool", server: "mock", ts: "2027-01-02T10:00:00.000Z", resultBytes: 120 }),
   ];
   const report = buildReport(records, { since: "24h", now: NOW });
-  assert.equal(report.trends.available, true);
-  assert.equal(report.trends.previousEmpty, true);
-  assert.match(report.trends.unavailableReason ?? "", /no records in previous 24h/);
-  assert.equal(report.trends.newTools[0]?.tool, "fresh_tool");
+  assert.equal(report.trends.comparison, "partial");
+  assert.match(
+    report.trends.reason ?? "",
+    /no records in previous 24h \(.+ – .+\); earlier history exists from 2026-12-28T10:00:00.000Z/,
+  );
+  assert.equal(report.trends.newTools.length, 0);
+  assert.equal(report.trends.stoppedSources.length, 0);
+  assert.equal(report.trends.tools[0]?.tool, "fresh_tool");
+  assert.equal(report.trends.tools[0]?.callsNow, 1);
+  assert.equal(report.trends.tools[0]?.resultBytesNow, 120);
   const text = formatReport(report, "/tmp/ledger.jsonl");
-  assert.match(text, /no records in previous 24h \(.+ – .+\)/);
-  assert.equal(text.includes("no data before"), false);
-  assert.match(text, /new mock\/fresh_tool/);
+  const trendsText = text.slice(text.indexOf("Trends"), text.indexOf("Secret Leak Findings"));
+  assert.match(
+    trendsText,
+    /no records in previous 24h \(.+ – .+\); earlier history exists from /,
+  );
+  assert.equal(trendsText.includes("no data before"), false);
+  assert.equal(trendsText.includes("new mock/fresh_tool"), false);
+  assert.equal(/\d+ vs \d+/.test(trendsText), false);
+  assert.match(trendsText, /mock\/fresh_tool/);
+  assert.match(trendsText, /120 B/);
 });
 
 test("partial previous window notes when history starts inside it", () => {
@@ -312,9 +329,9 @@ test("partial previous window notes when history starts inside it", () => {
     call({ tool: "read_file", ts: "2027-01-02T10:00:00.000Z", resultBytes: 80 }),
   ];
   const report = buildReport(records, { since: "24h", now: NOW });
-  assert.equal(report.trends.available, true);
-  assert.equal(report.trends.baselinePartial, true);
+  assert.equal(report.trends.comparison, "partial");
   assert.equal(report.trends.historyStarts, "2027-01-01T08:00:00.000Z");
+  assert.match(report.trends.reason ?? "", /baseline partial: history starts 2027-01-01T08:00:00.000Z/);
   const text = formatReport(report, "/tmp/ledger.jsonl");
   assert.match(text, /baseline partial: history starts /);
 });
@@ -409,7 +426,8 @@ test("all-time report compares last 24h with the 24h before", () => {
   assert.equal(report.summary.total, 3);
   assert.equal(report.trends.window.allTimeFallback, true);
   assert.equal(report.trends.window.label, ALL_TIME_TREND_WINDOW);
-  assert.equal(report.trends.available, true);
+  assert.equal(report.trends.comparison, "full");
+  assert.equal(report.trends.reason, null);
   const read = report.trends.tools.find((row) => row.tool === "read_file");
   assert.equal(read?.callsNow, 1);
   assert.equal(read?.callsBefore, 1);
@@ -435,7 +453,7 @@ test("injected window boundaries drive the pure trends function", () => {
     currentStartMs: Date.parse("2027-01-02T10:00:00.000Z"),
     previousStartMs: Date.parse("2027-01-02T08:00:00.000Z"),
   });
-  assert.equal(trends.available, true);
+  assert.equal(trends.comparison, "full");
   assert.equal(trends.tools[0]?.resultBytesNow, 30);
   assert.equal(trends.tools[0]?.resultBytesBefore, 10);
 });
@@ -445,6 +463,11 @@ test("report --json includes the trends object", { timeout: 15_000 }, async () =
   const ledger = join(dir, "ledger.jsonl");
   const now = Date.now();
   const records: LedgerRecord[] = [
+    call({
+      tool: "read_file",
+      ts: new Date(now - 50 * 3_600_000).toISOString(),
+      resultBytes: 40,
+    }),
     call({
       tool: "web_search",
       server: "search",
@@ -469,7 +492,8 @@ test("report --json includes the trends object", { timeout: 15_000 }, async () =
   assert.equal(jsonReport.code, 0, jsonReport.stderr);
   const parsed = JSON.parse(jsonReport.stdout) as {
     trends: {
-      available: boolean;
+      comparison: "none" | "partial" | "full";
+      reason: string | null;
       window: { label: string; allTimeFallback: boolean };
       tools: Array<{ tool: string; resultBytesNow: number; resultBytesBefore: number }>;
       regressions: Array<{ tool: string; resultBytesDelta: number }>;
@@ -480,7 +504,10 @@ test("report --json includes the trends object", { timeout: 15_000 }, async () =
       secrets: { now: number; before: number; delta: number };
     };
   };
-  assert.equal(parsed.trends.available, true);
+  assert.equal(parsed.trends.comparison, "full");
+  assert.equal(parsed.trends.reason, null);
+  assert.equal("available" in parsed.trends, false);
+  assert.equal("unavailableReason" in parsed.trends, false);
   assert.equal(parsed.trends.window.label, "24h");
   assert.equal(parsed.trends.window.allTimeFallback, false);
   assert.equal(parsed.trends.regressions[0]?.tool, "web_search");

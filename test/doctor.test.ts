@@ -143,6 +143,15 @@ test("doctor reports a healthy Claude Code setup", async () => {
   assert.match(result.stdout, /Claude Code/);
   assert.equal(result.stdout.includes("hook:claude-code"), false);
   assert.match(result.stdout, /doctor: ok/);
+
+  const json = await run(["doctor", "--json"], env);
+  assert.equal(json.code, 0, json.stderr);
+  const parsed = JSON.parse(json.stdout) as { checks: Array<{ id: string }> };
+  assert.ok(parsed.checks.some((entry) => entry.id === "ledger.claude-code"));
+  assert.equal(
+    parsed.checks.some((entry) => entry.id === "ledger.hook:claude-code"),
+    false,
+  );
 });
 
 test("doctor fails when dsh-hooks.json points at a missing node path", async () => {

@@ -72,20 +72,28 @@ export interface TrendWindow {
 }
 
 /**
+ * How complete the previous-window baseline is.
+ *
+ * - `none`: the ledger has no records before the current window.
+ * - `partial`: older records exist, but the previous window is empty, or
+ *   history starts inside the previous window.
+ * - `full`: the previous window has records and history covers its start.
+ */
+export type TrendComparison = "none" | "partial" | "full";
+
+/**
  * Comparison of the report window with the equal-length window immediately
  * before it. Call counts and result bytes use the same top-level vs nested
  * split as Context Load.
  *
- * `available` is false only when the ledger has no records before the current
- * window. When the previous window is empty but older records exist,
- * `previousEmpty` is true and new/stopped lists are still filled.
+ * `reason` is set when `comparison` is not `full`. When the previous window
+ * is empty and older history exists, `tools` lists the current window only
+ * and `newTools` / `stoppedSources` stay empty.
  */
 export interface Trends {
   window: TrendWindow;
-  available: boolean;
-  unavailableReason: string | null;
-  previousEmpty: boolean;
-  baselinePartial: boolean;
+  comparison: TrendComparison;
+  reason: string | null;
   historyStarts: string | null;
   tools: TrendToolRow[];
   toolsMore: number;
@@ -306,30 +314,50 @@ function collectStoppedSources(
     .sort((a, b) => a.source.localeCompare(b.source));
 }
 
-function emptyTrends(
-  window: TrendWindow,
-  reason: string,
-  extras: Partial<Trends> = {},
-): Trends {
+function currentOnlyToolRows(current: WindowStats): TrendToolRow[] {
+  return [...current.tools.values()]
+    .map((tool) => ({
+      server: tool.server,
+      tool: tool.tool,
+      callsNow: tool.calls,
+      callsBefore: 0,
+      callsDelta: tool.calls,
+      resultBytesNow: tool.resultBytes,
+      resultBytesBefore: 0,
+      resultBytesDelta: tool.resultBytes,
+    }))
+    .sort(
+      (a, b) =>
+        b.resultBytesNow - a.resultBytesNow ||
+        b.callsNow - a.callsNow ||
+        a.server.localeCompare(b.server) ||
+        a.tool.localeCompare(b.tool),
+    );
+}
+
+function emptyTrends(window: TrendWindow, reason: string, historyStarts: string | null): Trends {
   return {
     window,
-    available: false,
-    unavailableReason: reason,
-    previousEmpty: extras.previousEmpty ?? true,
-    baselinePartial: extras.baselinePartial ?? false,
-    historyStarts: extras.historyStarts ?? null,
+    comparison: "none",
+    reason,
+    historyStarts,
     tools: [],
     toolsMore: 0,
     regressions: [],
     regressionsMore: 0,
-    newTools: extras.newTools ?? [],
-    newToolsMore: extras.newToolsMore ?? 0,
-    stoppedSources: extras.stoppedSources ?? [],
-    stoppedSourcesMore: extras.stoppedSourcesMore ?? 0,
-    denied: extras.denied ?? ZERO_DELTA,
-    warned: extras.warned ?? ZERO_DELTA,
-    secrets: extras.secrets ?? ZERO_DELTA,
+    newTools: [],
+    newToolsMore: 0,
+    stoppedSources: [],
+    stoppedSourcesMore: 0,
+    denied: ZERO_DELTA,
+    warned: ZERO_DELTA,
+    secrets: ZERO_DELTA,
   };
+}
+
+/** True when older history exists but the previous window itself has no records. */
+export function isPreviousWindowGap(trends: Trends): boolean {
+  return trends.comparison === "partial" && (trends.reason?.startsWith("no records in previous ") ?? false);
 }
 
 /**
@@ -367,11 +395,34 @@ export function buildTrends(records: LedgerRecord[], filter: TrendsFilter = {}):
     return emptyTrends(
       window,
       `no data before ${window.currentStart} yet; comparison starts once the ledger has a previous ${window.label} of history`,
-      { historyStarts, previousEmpty: true },
+      historyStarts,
     );
   }
 
   const current = windowStats(currentRecords);
+
+  if (previousRecords.length === 0) {
+    const toolsCapped = takeCapped(currentOnlyToolRows(current), MAX_TREND_TOOLS);
+    const historyLabel = historyStarts ?? window.previousStart;
+    return {
+      window,
+      comparison: "partial",
+      reason: `no records in previous ${window.label} (${window.previousStart} – ${window.previousEnd}); earlier history exists from ${historyLabel}`,
+      historyStarts,
+      tools: toolsCapped.rows,
+      toolsMore: toolsCapped.more,
+      regressions: [],
+      regressionsMore: 0,
+      newTools: [],
+      newToolsMore: 0,
+      stoppedSources: [],
+      stoppedSourcesMore: 0,
+      denied: countDelta(current.denied, 0),
+      warned: countDelta(current.warned, 0),
+      secrets: countDelta(current.secrets, 0),
+    };
+  }
+
   const previous = windowStats(previousRecords);
   const keys = new Set([...current.tools.keys(), ...previous.tools.keys()]);
   const toolRows: TrendToolRow[] = [...keys].map((key) => {
@@ -406,28 +457,6 @@ export function buildTrends(records: LedgerRecord[], filter: TrendsFilter = {}):
   );
   const stoppedCapped = takeCapped(stoppedAll, MAX_STOPPED_SOURCES);
 
-  if (previousRecords.length === 0) {
-    return {
-      window,
-      available: true,
-      unavailableReason: `no records in previous ${window.label}`,
-      previousEmpty: true,
-      baselinePartial: false,
-      historyStarts,
-      tools: [],
-      toolsMore: 0,
-      regressions: [],
-      regressionsMore: 0,
-      newTools: newToolsCapped.rows,
-      newToolsMore: newToolsCapped.more,
-      stoppedSources: stoppedCapped.rows,
-      stoppedSourcesMore: stoppedCapped.more,
-      denied: countDelta(current.denied, 0),
-      warned: countDelta(current.warned, 0),
-      secrets: countDelta(current.secrets, 0),
-    };
-  }
-
   const regressionsAll: TrendRegression[] = toolRows
     .filter((row) => isRegression(row.resultBytesNow, row.resultBytesBefore, row.callsBefore > 0))
     .map((row) => ({
@@ -453,12 +482,12 @@ export function buildTrends(records: LedgerRecord[], filter: TrendsFilter = {}):
   );
   const toolsCapped = takeCapped(toolsAll, MAX_TREND_TOOLS);
 
+  const comparison: TrendComparison = baselinePartial ? "partial" : "full";
   return {
     window,
-    available: true,
-    unavailableReason: null,
-    previousEmpty: false,
-    baselinePartial,
+    comparison,
+    reason:
+      baselinePartial && historyStarts !== null ? `baseline partial: history starts ${historyStarts}` : null,
     historyStarts,
     tools: toolsCapped.rows,
     toolsMore: toolsCapped.more,
