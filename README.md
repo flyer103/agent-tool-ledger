@@ -322,6 +322,24 @@ A `tool_call` stores the timestamp, session, server, tool, decision, optional ma
 
 `report` ends with a `Suggestions` section. Each line names a concrete tool and the number behind it, then says what to do. The rules use totals the report already computes: an invalid policy, secret findings, nested errors, policy warn/deny matches, a single result of at least 32 KiB, and a tool that holds at least 40% of Context Load once that load is at least 1000 estimated tokens. Policy-match lines name the recorded rule id and count. Nested-error lines name the parent tool when that parent call is present. Unredacted-secret lines say to add `--redact-secrets` to the hook command. At most five suggestions, ordered by impact. When nothing is actionable the section prints one `none` line. `--json` includes the same `suggestions` array.
 
+When `report --since` selects a window, a `Trends` section compares that window with the previous equal-length window. With no `--since`, the rest of the report stays all time and Trends compares the last 24h with the 24h before. Per-tool rows use the same top-level call identity as Context Load: calls and result bytes now vs before, at most five rows. A regression is a tool whose result bytes are at least 2× the previous window and at least 100 KiB larger. New tools are those seen now and absent before. A harness that wrote in the previous window and has no records now is a warning (`dsh` when `server` is `dsh`, otherwise `source`, same split as `doctor`). Deny, warn, and secret counts are one line. If the previous window has no records, Trends prints one line and skips deltas. `--json` includes the same `trends` object.
+
+```text
+Trends
+  last 24h vs previous 24h
+  ⚠ hook:codex stopped writing: last write 2027-01-01 08:00:00, 0 records in this window
+  regression search/web_search  400000 bytes vs 80000 (5.0×, +320000)
+  tool                                    calls                        bytes
+  search/web_search                  1 vs 1 (0)    400000 vs 80000 (+320000)
+  mock/fresh_tool                   1 vs 0 (+1)              120 vs 0 (+120)
+  codex/Bash                        0 vs 1 (-1)                0 vs 20 (-20)
+  fs/read_file                       1 vs 1 (0)             420 vs 400 (+20)
+  fs/delete_file                    1 vs 0 (+1)                   0 vs 0 (0)
+  new mock/fresh_tool  1 call  120 bytes
+  new fs/delete_file  1 call  0 bytes
+  denied 1 vs 0 (+1)   warned 0 vs 1 (-1)   secrets 0 vs 0 (0)
+```
+
 When the selected window has `tool_call` records, `report` prints a `Context Load` section from top-level `resultBytes`: total result bytes and estimated tokens (`ceil(bytes / 4)`), the top 10 tools by total estimated tokens, the top 5 sessions, and the 5 heaviest single calls with a result (`resultBytes` > 0). Nested in-sandbox calls, whose `toolUseId` contains `:ptc:` (dsh `run_code` children such as `call_xx:ptc:1`), return to the sandbox rather than the model when the parent call is present. Their result bytes appear on one `nested` line and are excluded from estimated tokens. Call counts use one row per `sessionId` + `toolUseId`. Nested calls with a parent present are listed as `nested N in-sandbox, not counted in calls`; nested deny, warn, and error counts appear on that line and do not change the parent's decision. A nested record whose parent is missing is counted as a top-level call, and its result bytes join Context Load. Secret findings and matched warnings are deduped per session, root call id (the prefix before `:ptc:`), rule, and preview. Secret rows also keep `arg`/`result` and redacted/unredacted distinct. `--json` includes the same totals, plus `summary.nested`, `summary.nestedDenied`, `summary.nestedWarned`, `summary.nestedErrors`, `contextLoad.nestedResultBytes`, and `contextLoad.nestedCalls`. Human timestamps use the process local timezone. If the window has no session records, the header counts distinct `sessionId` values from `tool_call` records. The catalog-based `Context Budget` section is unchanged. Ledger JSONL is unchanged; records without a `toolUseId` still report as separate calls.
 
 `--redact-secrets` replaces matched secrets in inbound `tools/call` results with `[REDACTED:<ruleId>]` before the client sees them, and marks those findings as redacted.

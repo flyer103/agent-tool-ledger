@@ -103,14 +103,22 @@ export async function readLedger(path: string): Promise<LedgerReadResult> {
 
 export function filterRecords(
   records: LedgerRecord[],
-  opts: { sinceMs?: number; server?: string },
+  opts: { sinceMs?: number; untilMs?: number; server?: string },
 ): LedgerRecord[] {
   return records.filter((record) => {
     if (opts.server !== undefined && record.server !== opts.server) return false;
-    if (opts.sinceMs !== undefined) {
+    if (opts.sinceMs !== undefined || opts.untilMs !== undefined) {
       const ts = Date.parse(record.ts);
-      if (!Number.isFinite(ts) || ts < opts.sinceMs) return false;
+      if (!Number.isFinite(ts)) return false;
+      if (opts.sinceMs !== undefined && ts < opts.sinceMs) return false;
+      if (opts.untilMs !== undefined && ts >= opts.untilMs) return false;
     }
     return true;
   });
+}
+
+/** dsh hook records keep source `hook:claude-code`; `--host dsh` sets `server` to `dsh`. */
+export function ledgerWriteKey(record: { source?: string; server: string }): string {
+  if (record.server === "dsh") return "dsh";
+  return record.source ?? "unknown";
 }

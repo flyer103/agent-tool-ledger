@@ -4,7 +4,7 @@ import { constants } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, isAbsolute, join } from "node:path";
 
-import { readLedger } from "./ledger.js";
+import { ledgerWriteKey, readLedger } from "./ledger.js";
 import { formatLocalTimestamp } from "./report.js";
 import {
   claudeSettingsPath,
@@ -639,11 +639,7 @@ function dshFixCommand(profile: string, version: string): string {
   return `dsh plugin --profile ${profile} add @deepseek-ai/dsh-hooks-claude-code@${version} @deepseek-ai/dsh-hook-protocol@${version}`;
 }
 
-/** dsh hook records keep source `hook:claude-code`; `--host dsh` sets `server` to `dsh`. */
-export function ledgerWriteKey(record: { source?: string; server: string }): string {
-  if (record.server === "dsh") return "dsh";
-  return record.source ?? "unknown";
-}
+export { ledgerWriteKey };
 
 async function checkLedgerWrites(
   ledgerPath: string,

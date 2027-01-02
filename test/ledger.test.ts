@@ -96,6 +96,11 @@ test("time-window and server filters are inclusive on the boundary", () => {
   const server = filterRecords(windowed, { server: "fs" });
   assert.equal(server.length, 1);
   assert.equal(server[0]?.type === "tool_call" ? server[0].tool : "", "edge");
+  const until = filterRecords(records, { untilMs: Date.parse("2026-12-28T10:00:00.000Z") });
+  assert.deepEqual(
+    until.map((record) => (record.type === "tool_call" ? record.tool : record.type)),
+    ["old"],
+  );
 });
 
 test("ledger refuses to persist a raw secret", async () => {

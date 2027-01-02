@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `report` prints a `Trends` section. With `--since`, it compares that window to the previous equal-length window: per-tool calls and result bytes (same top-level identity as Context Load, at most five rows), result-byte regressions (at least 2× and at least 100 KiB more), new tools, and harnesses that wrote in the previous window and then stopped (`dsh` when `server` is `dsh`, otherwise `source`). Deny, warn, and secret counts are one line. With no `--since`, the snapshot stays all time and Trends compares the last 24h with the 24h before. If the previous window has no records, Trends prints one line and skips deltas. `--json` includes the same `trends` object.
+
 ## [0.4.0] - 2027-01-01
 
 ### Added
