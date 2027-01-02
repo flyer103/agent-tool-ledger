@@ -139,7 +139,9 @@ test("doctor reports a healthy Claude Code setup", async () => {
   assert.match(result.stdout, /ok\s+claude-code\.PreToolUse\.executable/);
   assert.match(result.stdout, /ok\s+claude-code\.PreToolUse\.version/);
   assert.match(result.stdout, /skipped\s+codex\.config/);
-  assert.match(result.stdout, /ok\s+ledger\.hook:claude-code/);
+  assert.match(result.stdout, /ok\s+ledger\.claude-code/);
+  assert.match(result.stdout, /Claude Code/);
+  assert.equal(result.stdout.includes("hook:claude-code"), false);
   assert.match(result.stdout, /doctor: ok/);
 });
 
@@ -226,7 +228,8 @@ test("doctor skips every host when nothing is installed and exits 0", async () =
 
 test("ledgerWriteKey splits dsh records by server even when source is hook:claude-code", () => {
   assert.equal(ledgerWriteKey({ source: "hook:claude-code", server: "dsh" }), "dsh");
-  assert.equal(ledgerWriteKey({ source: "hook:claude-code", server: "claude-code" }), "hook:claude-code");
+  assert.equal(ledgerWriteKey({ source: "hook:claude-code", server: "claude-code" }), "claude-code");
+  assert.equal(ledgerWriteKey({ source: "hook:claude-code", server: "filesystem", host: "dsh" }), "dsh");
 });
 
 test("doctor version probe failure names the cli.js script, not only node", async () => {
@@ -302,10 +305,51 @@ test("doctor shows dsh and Claude Code last writes separately", async () => {
   );
 
   const result = await run(["doctor"], env);
-  assert.match(result.stdout, /ok\s+ledger\.hook:claude-code\s+last write /);
+  assert.match(result.stdout, /ok\s+ledger\.claude-code\s+last write /);
   assert.match(result.stdout, /ok\s+ledger\.dsh\s+last write /);
-  assert.match(result.stdout, /\(hook:claude-code\)/);
+  assert.match(result.stdout, /\(Claude Code\)/);
   assert.match(result.stdout, /\(dsh\)/);
+  assert.equal(result.stdout.includes("hook:claude-code"), false);
+});
+
+test("doctor attributes a dsh MCP-only session with a dsh sibling record to dsh", async () => {
+  const home = await mkdtemp(join(tmpdir(), "atl-doctor-dsh-mcp-"));
+  const env = isolatedEnv(home);
+  await writeJson(
+    join(home, ".agent-tool-ledger", "dsh-hooks.json"),
+    ledgerHooks(
+      `${JSON.stringify(process.execPath)} ${JSON.stringify(cli)} hook --dialect claude-code --host dsh --policy ${JSON.stringify(join(home, ".agent-tool-ledger", "policy.json"))}`,
+    ),
+  );
+  await writeJson(join(home, ".agent-tool-ledger", "policy.json"), { defaultAction: "allow", rules: [] });
+  const dshBash =
+    '{"session_id":"dsh-mcp","transcript_path":"/tmp/t.jsonl","cwd":"/tmp","permission_mode":"default","hook_event_name":"PostToolUse","tool_name":"bash","tool_input":{"command":"npm test"},"tool_response":{"stdout":"ok"},"tool_use_id":"toolu_dsh_bash"}';
+  const dshMcp =
+    '{"session_id":"dsh-mcp","transcript_path":"/tmp/t.jsonl","cwd":"/tmp","permission_mode":"default","hook_event_name":"PostToolUse","tool_name":"mcp__filesystem__read_file","tool_input":{"path":"/tmp/README.md"},"tool_response":{"content":"ok"},"tool_use_id":"toolu_dsh_mcp"}';
+  assert.equal(
+    (
+      await run(
+        ["hook", "--dialect", "claude-code", "--host", "dsh", "--policy", join(home, ".agent-tool-ledger", "policy.json")],
+        env,
+        dshBash,
+      )
+    ).code,
+    0,
+  );
+  assert.equal(
+    (
+      await run(
+        ["hook", "--dialect", "claude-code", "--host", "dsh", "--policy", join(home, ".agent-tool-ledger", "policy.json")],
+        env,
+        dshMcp,
+      )
+    ).code,
+    0,
+  );
+  const result = await run(["doctor"], env);
+  assert.match(result.stdout, /ok\s+ledger\.dsh\s+last write /);
+  assert.equal(result.stdout.includes("ledger.claude-code"), false);
+  assert.equal(result.stdout.includes("hook:claude-code"), false);
 });
 
 test("doctor warns when dsh-hooks.json is configured but dsh is not on PATH", async () => {

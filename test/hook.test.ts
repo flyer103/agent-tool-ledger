@@ -376,6 +376,7 @@ test("cli hook --host dsh reports dsh/bash and hook:claude-code", { timeout: 15_
   assert.match(text, /"server":"filesystem"/);
   assert.match(text, /"tool":"read_file"/);
   assert.match(text, /"source":"hook:claude-code"/);
+  assert.match(text, /"host":"dsh"/);
   assert.equal(text.includes('"server":"claude-code"'), false);
 
   const report = await new Promise<{ code: number | null; stdout: string }>((resolve, reject) => {

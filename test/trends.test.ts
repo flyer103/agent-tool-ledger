@@ -137,7 +137,7 @@ test("result-byte regression needs both 2x and +100KiB", () => {
   assert.equal(search?.resultBytesDelta, 320_000);
   const text = formatReport(report, "/tmp/ledger.jsonl");
   assert.match(text, /last 24h vs previous 24h/);
-  assert.match(text, /regression search\/web_search {2}400000 bytes vs 80000 \(5\.0×, \+320000\)/);
+  assert.match(text, /regression search\/web_search {2}390\.6 KB vs 78\.1 KB \(5\.0×, \+312\.5 KB\)/);
   assert.equal(text.includes("regression fs/read_file"), false);
   assert.equal(text.includes("regression fs/wide_jump"), false);
 });
@@ -161,7 +161,44 @@ test("new tools are those seen now and absent from the previous window", () => {
   assert.equal(report.trends.newTools[0]?.calls, 1);
   assert.equal(report.trends.newTools[0]?.resultBytes, 120);
   const text = formatReport(report, "/tmp/ledger.jsonl");
-  assert.match(text, /new mock\/fresh_tool {2}1 call {2}120 bytes/);
+  assert.match(text, /new mock\/fresh_tool {2}1 call {2}120 B/);
+  assert.equal(
+    report.trends.regressions.some((row) => row.tool === "fresh_tool"),
+    false,
+  );
+});
+
+test("a new bulky tool is listed under new and not as a regression", () => {
+  const records: LedgerRecord[] = [
+    call({ tool: "read_file", ts: "2027-01-01T10:00:00.000Z", resultBytes: 40 }),
+    call({
+      tool: "bash",
+      server: "dsh",
+      source: "hook:claude-code",
+      host: "dsh",
+      ts: "2027-01-02T10:00:00.000Z",
+      resultBytes: 400_000,
+    }),
+    call({
+      tool: "web_fetch",
+      server: "dsh",
+      source: "hook:claude-code",
+      host: "dsh",
+      ts: "2027-01-02T10:01:00.000Z",
+      resultBytes: 300_000,
+    }),
+  ];
+  const report = buildReport(records, { since: "24h", now: NOW });
+  assert.deepEqual(
+    report.trends.newTools.map((row) => `${row.server}/${row.tool}`),
+    ["dsh/bash", "dsh/web_fetch"],
+  );
+  assert.equal(report.trends.regressions.length, 0);
+  const text = formatReport(report, "/tmp/ledger.jsonl");
+  assert.equal(text.includes("regression dsh/bash"), false);
+  assert.equal(text.includes("regression dsh/web_fetch"), false);
+  assert.match(text, /new dsh\/bash/);
+  assert.match(text, /new dsh\/web_fetch/);
 });
 
 test("stopped harness uses doctor attribution and warns when writes disappear", () => {
@@ -169,6 +206,7 @@ test("stopped harness uses doctor attribution and warns when writes disappear", 
     call({
       tool: "Bash",
       server: "codex",
+      sessionId: "codex-sess",
       source: "hook:codex",
       ts: "2027-01-01T09:00:00.000Z",
       resultBytes: 20,
@@ -176,6 +214,7 @@ test("stopped harness uses doctor attribution and warns when writes disappear", 
     call({
       tool: "bash",
       server: "dsh",
+      sessionId: "dsh-sess",
       source: "hook:claude-code",
       ts: "2027-01-01T09:30:00.000Z",
       resultBytes: 30,
@@ -183,6 +222,7 @@ test("stopped harness uses doctor attribution and warns when writes disappear", 
     call({
       tool: "Bash",
       server: "claude-code",
+      sessionId: "cc-sess",
       source: "hook:claude-code",
       ts: "2027-01-01T10:00:00.000Z",
       resultBytes: 16,
@@ -190,6 +230,7 @@ test("stopped harness uses doctor attribution and warns when writes disappear", 
     call({
       tool: "Bash",
       server: "claude-code",
+      sessionId: "cc-sess",
       source: "hook:claude-code",
       ts: "2027-01-02T10:00:00.000Z",
       resultBytes: 18,
@@ -198,14 +239,109 @@ test("stopped harness uses doctor attribution and warns when writes disappear", 
   const report = buildReport(records, { since: "24h", now: NOW });
   assert.deepEqual(
     report.trends.stoppedSources.map((row) => row.source),
-    ["dsh", "hook:codex"],
+    ["codex", "dsh"],
   );
   assert.equal(report.trends.stoppedSources[0]?.currentRecords, 0);
   assert.equal(report.trends.stoppedSources[1]?.currentRecords, 0);
   const text = formatReport(report, "/tmp/ledger.jsonl");
-  assert.match(text, /⚠ dsh stopped writing: last write .+, 0 records in this window/);
-  assert.match(text, /⚠ hook:codex stopped writing: last write .+, 0 records in this window/);
-  assert.equal(text.includes("hook:claude-code stopped"), false);
+  const trendsText = text.slice(text.indexOf("Trends"), text.indexOf("Secret Leak Findings"));
+  assert.match(trendsText, /⚠ dsh stopped writing: last write .+, 0 records in this window/);
+  assert.match(trendsText, /⚠ Codex stopped writing: last write .+, 0 records in this window/);
+  assert.equal(trendsText.includes("hook:claude-code"), false);
+  assert.equal(trendsText.includes("hook:codex"), false);
+});
+
+test("dsh MCP calls in the same session are attributed to dsh, not Claude Code", () => {
+  const records: LedgerRecord[] = [
+    call({
+      tool: "bash",
+      server: "dsh",
+      sessionId: "dsh-sess",
+      source: "hook:claude-code",
+      ts: "2027-01-01T09:00:00.000Z",
+      resultBytes: 30,
+    }),
+    call({
+      tool: "read_file",
+      server: "filesystem",
+      sessionId: "dsh-sess",
+      source: "hook:claude-code",
+      ts: "2027-01-01T09:01:00.000Z",
+      resultBytes: 80,
+    }),
+    call({
+      tool: "bash",
+      server: "dsh",
+      sessionId: "dsh-sess",
+      source: "hook:claude-code",
+      host: "dsh",
+      ts: "2027-01-02T10:00:00.000Z",
+      resultBytes: 32,
+    }),
+  ];
+  const report = buildReport(records, { since: "24h", now: NOW });
+  assert.equal(
+    report.trends.stoppedSources.some((row) => row.source === "claude-code"),
+    false,
+  );
+  const text = formatReport(report, "/tmp/ledger.jsonl");
+  const trendsText = text.slice(text.indexOf("Trends"), text.indexOf("Secret Leak Findings"));
+  assert.equal(trendsText.includes("Claude Code stopped"), false);
+  assert.equal(trendsText.includes("hook:claude-code"), false);
+});
+
+test("older history with an empty previous window is not reported as missing history", () => {
+  const records: LedgerRecord[] = [
+    call({ tool: "read_file", ts: "2026-12-28T10:00:00.000Z", resultBytes: 40 }),
+    call({ tool: "fresh_tool", server: "mock", ts: "2027-01-02T10:00:00.000Z", resultBytes: 120 }),
+  ];
+  const report = buildReport(records, { since: "24h", now: NOW });
+  assert.equal(report.trends.available, true);
+  assert.equal(report.trends.previousEmpty, true);
+  assert.match(report.trends.unavailableReason ?? "", /no records in previous 24h/);
+  assert.equal(report.trends.newTools[0]?.tool, "fresh_tool");
+  const text = formatReport(report, "/tmp/ledger.jsonl");
+  assert.match(text, /no records in previous 24h \(.+ – .+\)/);
+  assert.equal(text.includes("no data before"), false);
+  assert.match(text, /new mock\/fresh_tool/);
+});
+
+test("partial previous window notes when history starts inside it", () => {
+  const records: LedgerRecord[] = [
+    call({ tool: "read_file", ts: "2027-01-01T08:00:00.000Z", resultBytes: 40 }),
+    call({ tool: "read_file", ts: "2027-01-02T10:00:00.000Z", resultBytes: 80 }),
+  ];
+  const report = buildReport(records, { since: "24h", now: NOW });
+  assert.equal(report.trends.available, true);
+  assert.equal(report.trends.baselinePartial, true);
+  assert.equal(report.trends.historyStarts, "2027-01-01T08:00:00.000Z");
+  const text = formatReport(report, "/tmp/ledger.jsonl");
+  assert.match(text, /baseline partial: history starts /);
+});
+
+test("capped Trends lists print +N more", () => {
+  const records: LedgerRecord[] = [];
+  for (let i = 0; i < 7; i += 1) {
+    records.push(
+      call({
+        tool: `tool_${i}`,
+        ts: "2027-01-01T10:00:00.000Z",
+        resultBytes: 1000 + i,
+      }),
+    );
+    records.push(
+      call({
+        tool: `tool_${i}`,
+        ts: "2027-01-02T10:00:00.000Z",
+        resultBytes: 2000 + i * 10,
+      }),
+    );
+  }
+  const report = buildReport(records, { since: "24h", now: NOW });
+  assert.equal(report.trends.tools.length, 5);
+  assert.equal(report.trends.toolsMore, 2);
+  const text = formatReport(report, "/tmp/ledger.jsonl");
+  assert.match(text, /\+2 more/);
 });
 
 test("deny warn and secret counts reconcile with the current report window", () => {

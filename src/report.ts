@@ -1,7 +1,9 @@
 import { BLOAT_TOKEN_THRESHOLD } from "./catalog.js";
 import { parseSince } from "./duration.js";
-import { filterRecords } from "./ledger.js";
+import { filterRecords, harnessDisplayName } from "./ledger.js";
 import {
+  formatBytes,
+  formatSignedBytes,
   formatSignedDelta,
   type TrendCountDelta,
   type Trends,
@@ -753,6 +755,10 @@ function formatCountDelta(delta: TrendCountDelta): string {
   return `${delta.now} vs ${delta.before} (${formatSignedDelta(delta.delta)})`;
 }
 
+function formatMore(count: number): string | undefined {
+  return count > 0 ? `  +${count} more` : undefined;
+}
+
 function formatTrends(trends: Trends): string[] {
   const lines: string[] = ["Trends"];
   if (!trends.available) {
@@ -768,44 +774,64 @@ function formatTrends(trends: Trends): string[] {
     : `last ${trends.window.label} vs previous ${trends.window.label}`;
   lines.push(`  ${scope}`);
 
+  if (trends.previousEmpty) {
+    const start = formatLocalTimestamp(trends.window.previousStart);
+    const end = formatLocalTimestamp(trends.window.previousEnd);
+    lines.push(`  no records in previous ${trends.window.label} (${start} – ${end})`);
+  } else if (trends.baselinePartial && trends.historyStarts !== null) {
+    lines.push(`  baseline partial: history starts ${formatLocalTimestamp(trends.historyStarts)}`);
+  }
+
   for (const stopped of trends.stoppedSources) {
     lines.push(
-      `  ⚠ ${stopped.source} stopped writing: last write ${formatLocalTimestamp(stopped.lastWrite)}, ${stopped.currentRecords} records in this window`,
+      `  ⚠ ${harnessDisplayName(stopped.source)} stopped writing: last write ${formatLocalTimestamp(stopped.lastWrite)}, ${stopped.currentRecords} records in this window`,
     );
   }
+  const stoppedMore = formatMore(trends.stoppedSourcesMore);
+  if (stoppedMore !== undefined) lines.push(stoppedMore);
 
-  for (const row of trends.regressions) {
-    const name = `${row.server}/${row.tool}`;
-    const ratio = row.ratio === null ? "new" : `${row.ratio.toFixed(1)}×`;
-    lines.push(
-      `  regression ${name}  ${row.resultBytesNow} bytes vs ${row.resultBytesBefore} (${ratio}, ${formatSignedDelta(row.resultBytesDelta)})`,
-    );
-  }
-
-  if (trends.tools.length === 0) {
-    lines.push("  tools  none");
-  } else {
-    lines.push(
-      `  ${pad("tool", 28, "left")} ${pad("calls", 16)} ${pad("bytes", 28)}`,
-    );
-    for (const row of trends.tools) {
+  if (!trends.previousEmpty) {
+    for (const row of trends.regressions) {
       const name = `${row.server}/${row.tool}`;
-      const label = name.length > 28 ? `${name.slice(0, 25)}...` : name;
-      const calls = `${row.callsNow} vs ${row.callsBefore} (${formatSignedDelta(row.callsDelta)})`;
-      const bytes = `${row.resultBytesNow} vs ${row.resultBytesBefore} (${formatSignedDelta(row.resultBytesDelta)})`;
-      lines.push(`  ${pad(label, 28, "left")} ${pad(calls, 16)} ${pad(bytes, 28)}`);
+      const ratio = row.ratio === null ? "new" : `${row.ratio.toFixed(1)}×`;
+      lines.push(
+        `  regression ${name}  ${formatBytes(row.resultBytesNow)} vs ${formatBytes(row.resultBytesBefore)} (${ratio}, ${formatSignedBytes(row.resultBytesDelta)})`,
+      );
+    }
+    const regressionsMore = formatMore(trends.regressionsMore);
+    if (regressionsMore !== undefined) lines.push(regressionsMore);
+
+    if (trends.tools.length === 0) {
+      lines.push("  tools  none");
+    } else {
+      lines.push(`  ${pad("tool", 28, "left")} ${pad("calls", 16)} ${pad("bytes", 36)}`);
+      for (const row of trends.tools) {
+        const name = `${row.server}/${row.tool}`;
+        const label = name.length > 28 ? `${name.slice(0, 25)}...` : name;
+        const calls = `${row.callsNow} vs ${row.callsBefore} (${formatSignedDelta(row.callsDelta)})`;
+        const bytes = `${formatBytes(row.resultBytesNow)} vs ${formatBytes(row.resultBytesBefore)} (${formatSignedBytes(row.resultBytesDelta)})`;
+        lines.push(`  ${pad(label, 28, "left")} ${pad(calls, 16)} ${pad(bytes, 36)}`);
+      }
+      const toolsMore = formatMore(trends.toolsMore);
+      if (toolsMore !== undefined) lines.push(toolsMore);
     }
   }
 
   if (trends.newTools.length > 0) {
     for (const row of trends.newTools) {
-      lines.push(`  new ${row.server}/${row.tool}  ${row.calls} ${plural(row.calls, "call")}  ${row.resultBytes} bytes`);
+      lines.push(
+        `  new ${row.server}/${row.tool}  ${row.calls} ${plural(row.calls, "call")}  ${formatBytes(row.resultBytes)}`,
+      );
     }
+    const newMore = formatMore(trends.newToolsMore);
+    if (newMore !== undefined) lines.push(newMore);
   }
 
-  lines.push(
-    `  denied ${formatCountDelta(trends.denied)}   warned ${formatCountDelta(trends.warned)}   secrets ${formatCountDelta(trends.secrets)}`,
-  );
+  if (!trends.previousEmpty) {
+    lines.push(
+      `  denied ${formatCountDelta(trends.denied)}   warned ${formatCountDelta(trends.warned)}   secrets ${formatCountDelta(trends.secrets)}`,
+    );
+  }
   return lines;
 }
 
