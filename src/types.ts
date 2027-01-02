@@ -69,10 +69,19 @@ export interface ToolCallRecord {
   /** Host tool-call id (`tool_use_id`) when the hook payload includes one. */
   toolUseId?: string;
   /**
-   * Masked, truncated JSON of the tool input. Present only when policy
+   * Masked, truncated JSON of the tool input. Present when policy
    * `recordMatchedArgs` is true and the call was not a plain allow.
+   * Outward actions store a redacted command preview so `report` can list them.
    */
   argPreview?: string;
+  /** Outward action kind from `classifyOutward`, stored so report does not need raw args. */
+  outwardKind?: "git-push" | "git-tag" | "gh-release-create" | "npm-publish" | "docker-push" | "gh-pr-merge";
+  outwardForce?: boolean;
+  /** `yes` when the push names `main` or `master`; `unknown` when the refspec is missing or `HEAD`. */
+  outwardDefaultBranch?: "yes" | "no" | "unknown";
+  outwardDefaultBranchName?: string;
+  /** Set at report time when a PreToolUse `ask` was later completed with `allow`. */
+  askApproved?: boolean;
 }
 
 export interface SessionEndRecord {

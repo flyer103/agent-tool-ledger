@@ -9,7 +9,7 @@ import { constants } from "node:fs";
 import { parseArgv, type DoctorArgs, type HookArgs, type InitArgs, type ReportArgs, type SetupArgs, type WrapArgs } from "./args.js";
 import { doctorExitCode, formatDoctorReport, runDoctor } from "./doctor.js";
 import { setupHost } from "./setup.js";
-import { handleHookEvent } from "./hook.js";
+import { detectDialect, handleHookEvent, postBlockStdout, preDenyStdout } from "./hook.js";
 import { openLedger, readLedger } from "./ledger.js";
 import {
   allowAllPolicy,
@@ -378,8 +378,10 @@ async function readStdin(): Promise<string> {
 }
 
 async function runHook(opts: HookArgs): Promise<number> {
+  let failClosed = false;
+  let raw = "";
   try {
-    const raw = await readStdin();
+    raw = await readStdin();
     const ledgerPath = resolveLedgerPath(opts.ledger);
     const policyPath = resolvePolicyPath(opts.policy);
     let policy: CompiledPolicy = allowAllPolicy();
@@ -394,6 +396,7 @@ async function runHook(opts: HookArgs): Promise<number> {
         for (const warning of loaded.warnings) log(warning);
       }
     }
+    failClosed = policy.failClosed;
 
     let ledger;
     try {
@@ -423,6 +426,25 @@ async function runHook(opts: HookArgs): Promise<number> {
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     log(`hook error: ${message}`);
+    if (failClosed) {
+      let dialect = opts.dialect ?? "claude-code";
+      let event = "PreToolUse";
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+          const payload = parsed as Record<string, unknown>;
+          dialect = detectDialect(payload, opts.dialect);
+          if (typeof payload.hook_event_name === "string" && payload.hook_event_name.length > 0) {
+            event = payload.hook_event_name;
+          }
+        }
+      } catch {
+        // Keep the PreToolUse deny shape when stdin cannot be parsed.
+      }
+      const reason = `agent-tool-ledger fail-closed: ${message}`;
+      process.stdout.write(event === "PostToolUse" ? postBlockStdout(reason) : preDenyStdout(dialect, reason));
+      return 0;
+    }
     return 0;
   }
 }

@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `report` prints an `Outward Actions` section when the window contains hard-to-reverse outward actions: `git push` (force, `--force-with-lease`, `+refspec`, combined short flags such as `-uf`, and default-branch state `yes`/`no`/`unknown`), tag push, `gh release create`, `npm`/`pnpm`/`yarn publish`, `docker push`, and `gh pr merge`. `--dry-run` / `--dry-run=true` and `git push` dry-run (`-n`, `-fn`, `--dry-run=true`) are omitted. Rows are chronological and show time, source, session, kind, policy decision (`ask -> approved` after an approved ask), and the redacted command text. Multiple outward actions in one command are listed separately. The section is omitted when the window has none. `--json` includes `outwardActions`. Detection is deterministic; `echo "git push"` is not a match. Subshells, `then`/`do`/`else`, `eval`, `$(...)`, and backticks are unwrapped.
+- Policy rule field `outward` (boolean). When true, the rule matches only if that same classifier finds an outward action, so report and policy stay in one place. README includes a copy-paste policy that asks on those actions with `failClosed: true`.
+- Call Summary and `--json` `summary.asked` count pending asks so allowed + asked + warned + denied equals calls. Suggestions do not describe an ask as blocked.
+- If the outward classifier throws, `hook` writes a `policy_error` (`outward classifier failed: ...`). An existing deny or ask is kept. Only when no decision was made does `failClosed` decide: `true` denies PreToolUse and blocks PostToolUse; `false` allows the call and prints the failure to stderr. `report` says whether those calls were denied or allowed. The hook process catch also denies when `failClosed` is true.
+- `npm` / `pnpm` / `yarn publish -n` is still classified as publish. Only `--dry-run` / `--dry-run=true` skip classification.
+
 ## [0.5.0] - 2027-01-02
 
 ### Added

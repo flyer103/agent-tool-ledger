@@ -49,17 +49,34 @@ function mergeFindings(left: SecretFinding[], right: SecretFinding[]): SecretFin
  * stay separate. Keys are scoped by session.
  */
 function mergeCallRecords(earlier: ToolCallRecord, later: ToolCallRecord): ToolCallRecord {
+  const approvedAsk = earlier.decision === "ask" && later.decision === "allow";
   const merged: ToolCallRecord = {
     ...later,
-    decision: moreRestrictive(earlier.decision, later.decision),
+    decision: approvedAsk ? "allow" : moreRestrictive(earlier.decision, later.decision),
     secretFindings: mergeFindings(earlier.secretFindings, later.secretFindings),
     isError: later.isError || earlier.decision === "deny" || earlier.isError,
   };
+  if (approvedAsk) merged.askApproved = true;
   if (later.matchedRule === undefined && earlier.matchedRule !== undefined) {
     merged.matchedRule = earlier.matchedRule;
   }
   if (later.argPreview === undefined && earlier.argPreview !== undefined) {
     merged.argPreview = earlier.argPreview;
+  }
+  if (later.outwardKind === undefined && earlier.outwardKind !== undefined) {
+    merged.outwardKind = earlier.outwardKind;
+  }
+  if (later.outwardForce !== true && earlier.outwardForce === true) {
+    merged.outwardForce = true;
+  }
+  if (later.outwardDefaultBranch === undefined && earlier.outwardDefaultBranch !== undefined) {
+    merged.outwardDefaultBranch = earlier.outwardDefaultBranch;
+  }
+  if (later.outwardDefaultBranchName === undefined && earlier.outwardDefaultBranchName !== undefined) {
+    merged.outwardDefaultBranchName = earlier.outwardDefaultBranchName;
+  }
+  if (later.askApproved !== true && earlier.askApproved === true) {
+    merged.askApproved = true;
   }
   return merged;
 }
